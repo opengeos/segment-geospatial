@@ -1024,17 +1024,14 @@ def bbox_to_xy(
                 minx, miny = transform_coords(minx, miny, coord_crs, src.crs, **kwargs)
                 maxx, maxy = transform_coords(maxx, maxy, coord_crs, src.crs, **kwargs)
 
-                rows1, cols1 = rasterio.transform.rowcol(
-                    src.transform, minx, miny, **kwargs
-                )
-                rows2, cols2 = rasterio.transform.rowcol(
-                    src.transform, maxx, maxy, **kwargs
-                )
+            rows1, cols1 = rasterio.transform.rowcol(
+                src.transform, minx, miny, **kwargs
+            )
+            rows2, cols2 = rasterio.transform.rowcol(
+                src.transform, maxx, maxy, **kwargs
+            )
 
-                new_coords.append([cols1, rows1, cols2, rows2])
-
-            else:
-                new_coords.append([minx, miny, maxx, maxy])
+            new_coords.append([cols1, rows1, cols2, rows2])
 
     result = []
 

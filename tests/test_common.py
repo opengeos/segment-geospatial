@@ -205,6 +205,41 @@ class TestCommon(unittest.TestCase):
             self.assertEqual(fc["type"], "FeatureCollection")
             self.assertEqual(fc["features"], [])
 
+    def test_bbox_to_xy_in_raster_crs(self):
+        """A bbox given in the raster's own CRS converts to pixel coordinates.
+
+        Regression: when coord_crs matched the raster CRS the map coordinates
+        were never passed through the raster transform, so they were treated
+        as pixel indices and the box was dropped or returned unconverted.
+        """
+        with tempfile.TemporaryDirectory() as tmpdir:
+            image = os.path.join(tmpdir, "image.tif")
+            data = np.zeros((1, 20, 40), dtype=np.uint8)
+            with rasterio.open(
+                image,
+                "w",
+                driver="GTiff",
+                height=20,
+                width=40,
+                count=1,
+                dtype=data.dtype,
+                crs="EPSG:4326",
+                transform=from_origin(-180, 90, 1, 1),
+            ) as dst:
+                dst.write(data)
+
+            # [minx, miny, maxx, maxy] -> [left, top, right, bottom] in pixels
+            box = common.bbox_to_xy(image, [[-170, 71, -150, 80]], "EPSG:4326")
+            self.assertEqual([int(v) for v in box], [10, 10, 30, 19])
+
+            boxes = common.bbox_to_xy(
+                image, [[-170, 71, -150, 80], [-179, 72, -175, 75]], "EPSG:4326"
+            )
+            self.assertEqual(
+                [[int(v) for v in b] for b in boxes],
+                [[10, 10, 30, 19], [1, 15, 5, 18]],
+            )
+
     def test_github_raw_url(self):
         self.assertEqual(
             common.github_raw_url(
