@@ -230,15 +230,14 @@ class TestCommon(unittest.TestCase):
 
             # [minx, miny, maxx, maxy] -> [left, top, right, bottom] in pixels
             box = common.bbox_to_xy(image, [[-170, 71, -150, 80]], "EPSG:4326")
-            self.assertEqual([int(v) for v in box], [10, 10, 30, 19])
+            self.assertEqual(box, [10, 10, 30, 19])
+            # SamGeo.predict checks isinstance(coords[0], int) to pick the single-box path
+            self.assertIsInstance(box[0], int)
 
             boxes = common.bbox_to_xy(
                 image, [[-170, 71, -150, 80], [-179, 72, -175, 75]], "EPSG:4326"
             )
-            self.assertEqual(
-                [[int(v) for v in b] for b in boxes],
-                [[10, 10, 30, 19], [1, 15, 5, 18]],
-            )
+            self.assertEqual(boxes, [[10, 10, 30, 19], [1, 15, 5, 18]])
 
     def test_github_raw_url(self):
         self.assertEqual(

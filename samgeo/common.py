@@ -1031,7 +1031,7 @@ def bbox_to_xy(
                 src.transform, maxx, maxy, **kwargs
             )
 
-            new_coords.append([cols1, rows1, cols2, rows2])
+            new_coords.append([int(cols1), int(rows1), int(cols2), int(rows2)])
 
     result = []
 
