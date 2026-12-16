@@ -74,3 +74,87 @@ class TestSamgeo(unittest.TestCase):
             point_coords, point_labels=1, point_crs="EPSG:4326", output="mask2.tif"
         )
         self.assertTrue(os.path.exists("mask2.tif"))
+
+
+class TestSamgeoBoxDispatch(unittest.TestCase):
+    """SamGeo.predict sends one box to predict and several to predict_torch."""
+
+    def setUp(self):
+        """Create a small georeferenced raster and a SamGeo with a mock predictor."""
+        import tempfile
+        from unittest import mock
+
+        import numpy as np
+        import rasterio
+        from rasterio.transform import from_origin
+
+        self.tmpdir = tempfile.TemporaryDirectory()
+        self.source = os.path.join(self.tmpdir.name, "image.tif")
+        with rasterio.open(
+            self.source,
+            "w",
+            driver="GTiff",
+            height=100,
+            width=200,
+            count=1,
+            dtype="uint8",
+            crs="EPSG:32611",
+            transform=from_origin(500000, 4000000, 10, 10),
+        ) as dst:
+            dst.write(np.zeros((1, 100, 200), dtype="uint8"))
+
+        predictor = mock.MagicMock()
+        predictor.predict.return_value = (None, None, None)
+        predictor.predict_torch.return_value = (None, None, None)
+        predictor.transform.apply_boxes_torch.side_effect = lambda boxes, size: boxes
+
+        sam = samgeo.SamGeo.__new__(samgeo.SamGeo)
+        sam.source = self.source
+        sam.predictor = predictor
+        sam.device = "cpu"
+        sam.image = np.zeros((100, 200, 3), dtype="uint8")
+        self.sam = sam
+        self.predictor = predictor
+
+    def tearDown(self):
+        """Remove the temporary raster."""
+        self.tmpdir.cleanup()
+
+    def _predict(self, boxes, point_crs="EPSG:32611"):
+        """Run SamGeo.predict with the given boxes."""
+        self.sam.predict(boxes=boxes, point_crs=point_crs)
+
+    def test_single_integer_box_in_raster_crs(self):
+        """An integer map box in the raster CRS uses the NumPy predictor."""
+        import numpy as np
+
+        for boxes in (
+            [500100, 3999300, 501500, 3999900],
+            [[500100, 3999300, 501500, 3999900]],
+        ):
+            self.predictor.reset_mock()
+            self._predict(boxes)
+            self.predictor.predict.assert_called_once()
+            self.predictor.predict_torch.assert_not_called()
+            input_boxes = self.predictor.predict.call_args.args[2]
+            self.assertIsInstance(input_boxes, np.ndarray)
+            self.assertEqual(input_boxes.tolist(), [[10, 10, 150, 70]])
+
+    def test_several_boxes_in_raster_crs(self):
+        """Several boxes use the batched torch predictor."""
+        import torch
+
+        self._predict(
+            [[500100, 3999300, 501500, 3999900], [500200, 3999200, 500400, 3999400]]
+        )
+        self.predictor.predict.assert_not_called()
+        self.predictor.predict_torch.assert_called_once()
+        input_boxes = self.predictor.predict_torch.call_args.kwargs["boxes"]
+        self.assertIsInstance(input_boxes, torch.Tensor)
+        self.assertEqual(input_boxes.shape, (2, 4))
+
+    def test_single_pixel_box(self):
+        """A pixel box without a CRS uses the NumPy predictor."""
+        self._predict([10, 10, 150, 70], point_crs=None)
+        self.predictor.predict.assert_called_once()
+        self.predictor.predict_torch.assert_not_called()
