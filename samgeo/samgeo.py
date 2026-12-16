@@ -659,26 +659,26 @@ class SamGeo:
         input_boxes = None
         if isinstance(boxes, list) and (point_crs is not None):
             coords = bbox_to_xy(self.source, boxes, point_crs)
+            if coords is None:
+                raise ValueError("None of the boxes fall within the image.")
             input_boxes = np.array(coords)
-            if isinstance(coords[0], int):
-                input_boxes = input_boxes[None, :]
-            else:
-                input_boxes = torch.tensor(input_boxes, device=self.device)
-                input_boxes = predictor.transform.apply_boxes_torch(
-                    input_boxes, self.image.shape[:2]
-                )
         elif isinstance(boxes, list) and (point_crs is None):
             input_boxes = np.array(boxes)
-            if isinstance(boxes[0], int):
-                input_boxes = input_boxes[None, :]
+
+        # Pick the predictor from the converted boxes, not the user input, so a
+        # single box always takes the NumPy path and several boxes the batched one.
+        if input_boxes is not None and input_boxes.ndim == 1:
+            input_boxes = input_boxes[None, :]
+        batched = input_boxes is not None and len(input_boxes) > 1
+        if batched:
+            input_boxes = torch.tensor(input_boxes, device=self.device)
+            input_boxes = predictor.transform.apply_boxes_torch(
+                input_boxes, self.image.shape[:2]
+            )
 
         self.boxes = input_boxes
 
-        if (
-            boxes is None
-            or (len(boxes) == 1)
-            or (len(boxes) == 4 and isinstance(boxes[0], float))
-        ):
+        if not batched:
             if isinstance(boxes, list) and isinstance(boxes[0], list):
                 boxes = boxes[0]
             masks, scores, logits = predictor.predict(
