@@ -1012,6 +1012,8 @@ def bbox_to_xy(
         coords = [coords]
 
     new_coords = []
+    far_edges = []
+    edge_tol = 1e-6  # float error in pixels on the raster boundary
 
     with rasterio.open(src_fp) as src:
         width = src.width
@@ -1030,12 +1032,29 @@ def bbox_to_xy(
             rows2, cols2 = rasterio.transform.rowcol(
                 src.transform, maxx, maxy, **kwargs
             )
+            # Unrounded edges, to snap float error and to reject overhangs
+            bottom_row, left_col = rasterio.transform.rowcol(
+                src.transform, minx, miny, op=float
+            )
+            top_row, right_col = rasterio.transform.rowcol(
+                src.transform, maxx, maxy, op=float
+            )
+
+            # Float error can floor 0 to -1 or width to width - 1
+            if abs(left_col) <= edge_tol:
+                cols1 = 0
+            if abs(top_row) <= edge_tol:
+                rows2 = 0
+            if abs(right_col - width) <= edge_tol:
+                cols2 = width
+            if abs(bottom_row - height) <= edge_tol:
+                rows1 = height
 
             new_coords.append([int(cols1), int(rows1), int(cols2), int(rows2)])
+            far_edges.append((bottom_row, right_col))
 
     result = []
-
-    for coord in new_coords:
+    for coord, (bottom_row, right_col) in zip(new_coords, far_edges):
         minx, miny, maxx, maxy = coord
 
         if (
@@ -1044,9 +1063,11 @@ def bbox_to_xy(
             and maxx >= 0
             and maxy >= 0
             and minx < width
-            and miny < height
-            and maxx < width
+            and miny <= height
+            and maxx <= width
             and maxy < height
+            and bottom_row <= height + edge_tol
+            and right_col <= width + edge_tol
         ):
             # Note that map bbox coords is [minx, miny, maxx, maxy] from bottomleft to topright
             # While rasterio bbox coords is [minx, max, maxx, min] from topleft to bottomright

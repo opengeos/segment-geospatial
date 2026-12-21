@@ -273,3 +273,83 @@ class TestCommon(unittest.TestCase):
             output=image, bbox=bbox, zoom=20, source="Satellite", overwrite=True
         )
         self.assertTrue(os.path.exists(image))
+
+    def test_bbox_to_xy_far_raster_edges(self):
+        """A box that ends on the right or bottom raster edge is accepted.
+
+        Regression: rowcol floors the far edge to width or height, and the
+        bounds test rejected it, so the raster bounds returned None.
+        """
+        with tempfile.TemporaryDirectory() as tmpdir:
+            image = os.path.join(tmpdir, "image.tif")
+            data = np.zeros((1, 20, 40), dtype=np.uint8)
+            with rasterio.open(
+                image,
+                "w",
+                driver="GTiff",
+                height=20,
+                width=40,
+                count=1,
+                dtype=data.dtype,
+                crs="EPSG:4326",
+                transform=from_origin(-180, 90, 1, 1),
+            ) as dst:
+                dst.write(data)
+
+            # The far edges are exclusive: width and height are valid values
+            self.assertEqual(
+                common.bbox_to_xy(image, [-180, 70, -140, 90], "EPSG:4326"),
+                [0, 0, 40, 20],
+            )
+            self.assertEqual(
+                common.bbox_to_xy(image, [-150, 71, -140, 80], "EPSG:4326"),
+                [30, 10, 40, 19],
+            )
+            # Float error on the far edge is accepted
+            self.assertEqual(
+                common.bbox_to_xy(image, [-150, 71, -140 + 1e-9, 80], "EPSG:4326"),
+                [30, 10, 40, 19],
+            )
+            self.assertEqual(
+                common.bbox_to_xy(image, [-150, 71, -140 - 1e-9, 80], "EPSG:4326"),
+                [30, 10, 40, 19],
+            )
+            # A box that overhangs the raster stays rejected
+            self.assertIsNone(
+                common.bbox_to_xy(image, [-150, 71, -139.5, 80], "EPSG:4326")
+            )
+            self.assertIsNone(
+                common.bbox_to_xy(image, [-150, 69.5, -145, 80], "EPSG:4326")
+            )
+
+    def test_bbox_to_xy_full_extent_fractional_pixels(self):
+        """The raster bounds give the full raster despite float error."""
+        # width, height, pixel size, left, top
+        rasters = [
+            (300, 200, 0.3, 500000.1, 4000000.7),
+            (257, 131, 0.1, 431234.56, 5212345.67),
+            (101, 399, 2.7, 123456.789, 7654321.123),
+            (333, 77, 0.6, 699999.9, 3999999.9),
+            (64, 48, 10 / 3, 250000.0, 1000000.0),
+        ]
+        with tempfile.TemporaryDirectory() as tmpdir:
+            image = os.path.join(tmpdir, "image.tif")
+            for width, height, res, left, top in rasters:
+                with rasterio.open(
+                    image,
+                    "w",
+                    driver="GTiff",
+                    height=height,
+                    width=width,
+                    count=1,
+                    dtype="uint8",
+                    crs="EPSG:32633",
+                    transform=from_origin(left, top, res, res),
+                ) as dst:
+                    dst.write(np.zeros((1, height, width), dtype=np.uint8))
+                    bounds = list(dst.bounds)
+                with self.subTest(width=width, height=height, res=res):
+                    self.assertEqual(
+                        common.bbox_to_xy(image, bounds, "EPSG:32633"),
+                        [0, 0, width, height],
+                    )
