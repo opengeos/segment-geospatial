@@ -2,6 +2,7 @@
 
 """Tests for `samgeo` package."""
 
+import math
 import os
 import tempfile
 import unittest
@@ -84,8 +85,14 @@ class TestCommon(unittest.TestCase):
             src = os.path.join(tmp, "mask.tif")
             out = os.path.join(tmp, "mask.geojson")
             with rasterio.open(
-                src, "w", driver="GTiff", width=20, height=20, count=1,
-                dtype="uint32", crs="EPSG:3857",
+                src,
+                "w",
+                driver="GTiff",
+                width=20,
+                height=20,
+                count=1,
+                dtype="uint32",
+                crs="EPSG:3857",
                 transform=from_origin(0, 20, 1, 1),
             ) as dst:
                 dst.write(data)
@@ -320,6 +327,17 @@ class TestCommon(unittest.TestCase):
             )
             self.assertIsNone(
                 common.bbox_to_xy(image, [-150, 69.5, -145, 80], "EPSG:4326")
+            )
+            # Also if a custom rounding function moves the edge into the raster
+            for bbox in ([-180.25, 70, -140, 90], [-180, 70, -140, 90.25]):
+                self.assertIsNone(
+                    common.bbox_to_xy(image, bbox, "EPSG:4326", op=math.ceil)
+                )
+            self.assertEqual(
+                common.bbox_to_xy(
+                    image, [-180, 70, -140, 90], "EPSG:4326", op=math.ceil
+                ),
+                [0, 0, 40, 20],
             )
 
     def test_bbox_to_xy_full_extent_fractional_pixels(self):
