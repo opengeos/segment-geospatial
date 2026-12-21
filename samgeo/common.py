@@ -4098,6 +4098,8 @@ def region_groups(
             Defaults to None, which is equal to min_size.
         properties (Optional[List[str]], optional): List of properties to measure.
             See https://scikit-image.org/docs/stable/api/skimage.measure.html#skimage.measure.regionprops
+            The label column is always included. The elongation column is added
+            when both axis_major_length and axis_minor_length are measured.
             Defaults to None.
         intensity_image (Optional[Union[str, xr.DataArray, np.ndarray]], optional):
             Intensity image to measure properties. Defaults to None.
@@ -4184,9 +4186,14 @@ def region_groups(
                 "The intensity_image must be a file path, xarray DataArray, or numpy array."
             )
 
+    # The table is matched to the label image by label, so always measure it.
+    if "label" not in properties:
+        properties = ["label", *properties]
+
     label_image = measure.label(array, connectivity=connectivity)
+    # The size filter needs only the label and the area of each region.
     props = measure.regionprops_table(
-        label_image, properties=properties, intensity_image=intensity_image, **kwargs
+        label_image, properties=["label", "area"], **kwargs
     )
 
     df = pd.DataFrame(props)
@@ -4249,7 +4256,8 @@ def region_groups(
     )
 
     df = pd.DataFrame(props)
-    df["elongation"] = df["axis_major_length"] / df["axis_minor_length"]
+    if "axis_major_length" in df.columns and "axis_minor_length" in df.columns:
+        df["elongation"] = df["axis_major_length"] / df["axis_minor_length"]
 
     dtype = "uint8"
     if num_labels > 255 and num_labels <= 65535:
