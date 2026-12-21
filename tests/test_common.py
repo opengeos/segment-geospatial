@@ -85,14 +85,8 @@ class TestCommon(unittest.TestCase):
             src = os.path.join(tmp, "mask.tif")
             out = os.path.join(tmp, "mask.geojson")
             with rasterio.open(
-                src,
-                "w",
-                driver="GTiff",
-                width=20,
-                height=20,
-                count=1,
-                dtype="uint32",
-                crs="EPSG:3857",
+                src, "w", driver="GTiff", width=20, height=20, count=1,
+                dtype="uint32", crs="EPSG:3857",
                 transform=from_origin(0, 20, 1, 1),
             ) as dst:
                 dst.write(data)
