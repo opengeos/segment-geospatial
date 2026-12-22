@@ -239,6 +239,24 @@ class TestCommon(unittest.TestCase):
             )
             self.assertEqual(boxes, [[10, 10, 30, 19], [1, 15, 5, 18]])
 
+    def test_region_groups_custom_properties(self):
+        """A custom property list works and always includes the label column."""
+        array = np.zeros((60, 60), dtype=np.uint8)
+        array[5:25, 5:25] = 1
+        array[30:33, 30:33] = 1  # 9 pixels, removed by min_size=10
+        array[40:55, 40:55] = 1
+
+        _, df = common.region_groups(array, min_size=10)
+        self.assertEqual(df["label"].tolist(), [1, 2])
+        self.assertIn("elongation", df.columns)
+
+        for properties in (["label", "area"], ["area", "perimeter"], ["perimeter"]):
+            with self.subTest(properties=properties):
+                _, df = common.region_groups(array, min_size=10, properties=properties)
+                self.assertEqual(df["label"].tolist(), [1, 2])
+                self.assertTrue(set(properties) <= set(df.columns))
+                self.assertNotIn("elongation", df.columns)
+
     def test_github_raw_url(self):
         self.assertEqual(
             common.github_raw_url(
