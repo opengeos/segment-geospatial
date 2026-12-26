@@ -3,7 +3,7 @@ name=SamGeo
 qgisMinimumVersion=3.22
 qgisMaximumVersion=4.99
 description=Segment remote sensing images using SAM (Segment Anything Model) with text, point, and box prompts.
-version=1.6.0
+version=1.7.0
 author=Qiusheng Wu
 email=giswqs@gmail.com
 about=A QGIS plugin for remote sensing image segmentation powered by Meta's Segment Anything Model (SAM).
@@ -22,6 +22,10 @@ icon=icons/icon.png
 experimental=True
 deprecated=False
 changelog=
+    1.7.0 - Geospatial fine-tuning support and raster box fixes
+        - Require segment-geospatial >= 1.7.0 (adds SAM/SAM 2/SAM 3 fine-tuning,
+          bbox_to_xy raster CRS and edge fixes, and region_groups property fix)
+        - Publish plugin zip under registered package name samgeo
     1.6.0 - Model weights, mask attributes, tiled segmentation and fixes
         - Includes all 1.5.0 changes below (1.5.0 was not published)
         - Clicks, boxes and batch points use the raster's geotransform, so
