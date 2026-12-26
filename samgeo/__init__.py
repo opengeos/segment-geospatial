@@ -8,6 +8,21 @@ __version__ = "1.6.0"
 from .samgeo import *  # noqa: F403
 from .samgeo2 import *  # noqa: F403
 from .samgeo3 import *  # noqa: F403
+from .finetune import (
+    DiceLoss,
+    FocalLoss,
+    GeoSAMDataset,
+    LoRALinear,
+    SAMLoss,
+    SamGeoFinetuner,
+    TorchGeoSAMDataset,
+    compute_segmentation_metrics,
+    finetune_sam,
+    inject_lora,
+    merge_lora,
+    prepare_training_tiles,
+    split_dataset_paths,
+)
 
 # Optional detectree2 support for tree crown delineation
 try:

@@ -64,6 +64,7 @@ class SamGeo2:
         multimask_output: bool = False,
         max_hole_area: float = 0.0,
         max_sprinkle_area: float = 0.0,
+        checkpoint: Optional[str] = None,
         **kwargs: Any,
     ) -> None:
         """
@@ -123,6 +124,9 @@ class SamGeo2:
                 the maximum area of max_hole_area in low_res_masks.
             max_sprinkle_area (int): If max_sprinkle_area > 0, we remove small sprinkles up to
                 the maximum area of max_sprinkle_area in low_res_masks.
+            checkpoint (Optional[str]): Optional path to a local SAM 2 checkpoint file
+                (for example, a fine-tuned checkpoint). When provided, loads weights from
+                this local file instead of downloading from Hugging Face. Defaults to None.
             **kwargs (Any): Additional keyword arguments to pass to
                 SAM2AutomaticMaskGenerator.from_pretrained() or SAM2ImagePredictor.from_pretrained().
         """
@@ -169,12 +173,73 @@ class SamGeo2:
 
         self.model_id = model_id
         self.model_version = "sam2"
+        self.checkpoint = checkpoint
         self.device = device
         self._autocast_dtype = autocast_dtype
         self.mask_scores: Optional[Dict[int, float]] = None
 
         if video:
             automatic = False
+
+        if checkpoint is not None:
+            if not os.path.exists(checkpoint):
+                raise FileNotFoundError(f"Checkpoint file not found: {checkpoint}")
+            from sam2.build_sam import (
+                HF_MODEL_ID_TO_FILENAMES,
+                build_sam2,
+                build_sam2_video_predictor,
+            )
+
+            config_file = HF_MODEL_ID_TO_FILENAMES[model_id][0]
+            if video:
+                self.predictor = build_sam2_video_predictor(
+                    config_file=config_file,
+                    ckpt_path=checkpoint,
+                    device=device,
+                    mode=mode,
+                    hydra_overrides_extra=hydra_overrides_extra,
+                    apply_postprocessing=apply_postprocessing,
+                    **kwargs,
+                )
+            else:
+                sam_model = build_sam2(
+                    config_file=config_file,
+                    ckpt_path=checkpoint,
+                    device=device,
+                    mode=mode,
+                    hydra_overrides_extra=hydra_overrides_extra,
+                    apply_postprocessing=apply_postprocessing,
+                )
+                if automatic:
+                    self.mask_generator = SAM2AutomaticMaskGenerator(
+                        sam_model,
+                        points_per_side=points_per_side,
+                        points_per_batch=points_per_batch,
+                        pred_iou_thresh=pred_iou_thresh,
+                        stability_score_thresh=stability_score_thresh,
+                        stability_score_offset=stability_score_offset,
+                        mask_threshold=mask_threshold,
+                        box_nms_thresh=box_nms_thresh,
+                        crop_n_layers=crop_n_layers,
+                        crop_nms_thresh=crop_nms_thresh,
+                        crop_overlap_ratio=crop_overlap_ratio,
+                        crop_n_points_downscale_factor=crop_n_points_downscale_factor,
+                        point_grids=point_grids,
+                        min_mask_region_area=min_mask_region_area,
+                        output_mode=output_mode,
+                        use_m2m=use_m2m,
+                        multimask_output=multimask_output,
+                        **kwargs,
+                    )
+                else:
+                    self.predictor = SAM2ImagePredictor(
+                        sam_model,
+                        mask_threshold=mask_threshold,
+                        max_hole_area=max_hole_area,
+                        max_sprinkle_area=max_sprinkle_area,
+                        **kwargs,
+                    )
+            return
 
         if automatic:
             self.mask_generator = SAM2AutomaticMaskGenerator.from_pretrained(
