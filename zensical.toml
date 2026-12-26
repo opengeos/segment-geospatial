@@ -48,6 +48,7 @@ nav = [
         "examples/sam3_box_prompts.md",
         "examples/sam3_tiled_segmentation.md",
         "examples/detectree2.md",
+        "examples/finetune.md",
     ] },
     { "Workshops" = [
         "workshops/purdue.md",
@@ -61,6 +62,7 @@ nav = [
         { "samgeo module" = "samgeo.md" },
         { "samgeo2 module" = "samgeo2.md" },
         { "samgeo3 module" = "samgeo3.md" },
+        { "finetune module" = "finetune.md" },
         { "FastSAM migration" = "fast_sam.md" },
         { "hq_sam module" = "hq_sam.md" },
         { "text_sam module" = "text_sam.md" },

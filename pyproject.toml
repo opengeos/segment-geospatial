@@ -87,6 +87,11 @@ api = [
     "uvicorn[standard]>=0.20.0",
     "python-multipart>=0.0.6",
 ]
+finetune = [
+    "segment_geospatial[core]",
+    "scipy",
+    "torchgeo",
+]
 all = [
     "segment-geospatial[hq, fer, samgeo, samgeo2, samgeo3, text, api]",
 ]

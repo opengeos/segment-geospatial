@@ -119,3 +119,76 @@ def test_init_picks_dtype_only_when_choosing_the_device(monkeypatch):
     assert choose.call_args.kwargs["enable_autocast"] is False
     assert model._autocast_dtype == torch.float16
     assert explicit._autocast_dtype is None
+
+
+def test_init_with_local_checkpoint(tmp_path):
+    """SamGeo2 loads a local checkpoint via build_sam2 when checkpoint is provided."""
+    ckpt = tmp_path / "finetuned_sam2.pt"
+    ckpt.write_bytes(b"fake")
+
+    fake_sam_model = mock.Mock()
+    build_sam2_mock = mock.Mock(return_value=fake_sam_model)
+    build_video_mock = mock.Mock(return_value="video-pred")
+    auto_cls = mock.Mock(return_value="auto-gen")
+    pred_cls = mock.Mock(return_value="img-pred")
+
+    sam2_pkg = {
+        "sam2": mock.Mock(),
+        "sam2.automatic_mask_generator": mock.Mock(SAM2AutomaticMaskGenerator=auto_cls),
+        "sam2.sam2_image_predictor": mock.Mock(SAM2ImagePredictor=pred_cls),
+        "sam2.sam2_video_predictor": mock.Mock(),
+        "sam2.build_sam": mock.Mock(
+            HF_MODEL_ID_TO_FILENAMES={
+                "facebook/sam2-hiera-tiny": (
+                    "configs/sam2/sam2_hiera_t.yaml",
+                    "sam2_hiera_tiny.pt",
+                ),
+            },
+            build_sam2=build_sam2_mock,
+            build_sam2_video_predictor=build_video_mock,
+        ),
+    }
+
+    with mock.patch.dict("sys.modules", sam2_pkg):
+        auto_model = samgeo2.SamGeo2(
+            model_id="sam2-hiera-tiny",
+            device="cpu",
+            automatic=True,
+            checkpoint=str(ckpt),
+        )
+        pred_model = samgeo2.SamGeo2(
+            model_id="sam2-hiera-tiny",
+            device="cpu",
+            automatic=False,
+            checkpoint=str(ckpt),
+        )
+        video_model = samgeo2.SamGeo2(
+            model_id="sam2-hiera-tiny",
+            device="cpu",
+            video=True,
+            checkpoint=str(ckpt),
+        )
+
+    assert auto_model.checkpoint == str(ckpt)
+    assert auto_model.mask_generator == "auto-gen"
+    assert pred_model.predictor == "img-pred"
+    assert video_model.predictor == "video-pred"
+    assert build_sam2_mock.call_count == 2
+    assert build_sam2_mock.call_args.kwargs["ckpt_path"] == str(ckpt)
+    build_video_mock.assert_called_once()
+
+
+def test_init_with_missing_checkpoint_raises(tmp_path):
+    """SamGeo2 raises FileNotFoundError when a non-existent checkpoint is given."""
+    sam2_pkg = {
+        "sam2": mock.Mock(),
+        "sam2.automatic_mask_generator": mock.Mock(),
+        "sam2.sam2_image_predictor": mock.Mock(),
+        "sam2.sam2_video_predictor": mock.Mock(),
+    }
+    with mock.patch.dict("sys.modules", sam2_pkg), pytest.raises(FileNotFoundError):
+        samgeo2.SamGeo2(
+            model_id="sam2-hiera-tiny",
+            device="cpu",
+            checkpoint=str(tmp_path / "does_not_exist.pt"),
+        )
