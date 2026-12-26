@@ -25,11 +25,13 @@ custom geospatial imagery and annotations:
 
 from __future__ import annotations
 
+import inspect
 import json
 import logging
 import math
 import os
 import random
+import re
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
 
@@ -162,7 +164,10 @@ def prepare_training_tiles(
             tile. Tiles exceeding this threshold are skipped. Defaults to 0.5.
         nodata_value: Override nodata value for the input image. If None, uses
             the raster's metadata nodata value if defined.
-        prefix: Filename prefix for saved tiles. Defaults to ``"tile"``.
+        prefix: Filename prefix for saved tiles (``{prefix}_{index:05d}.tif``).
+            Existing files matching that exact generated pattern in
+            ``images/`` and ``masks/`` are replaced once inputs are validated;
+            unrelated files are preserved. Defaults to ``"tile"``.
         pad_edges: If True, include partial edge tiles padded with zeros to
             ``tile_size``. If False, edge windows are shifted inward when the
             image is at least ``tile_size`` or skipped if smaller.
@@ -200,14 +205,6 @@ def prepare_training_tiles(
 
     images_dir = output_dir / "images"
     masks_dir = output_dir / "masks"
-    images_dir.mkdir(parents=True, exist_ok=True)
-    masks_dir.mkdir(parents=True, exist_ok=True)
-
-    # Remove stale tiles from previous runs with the same prefix while preserving
-    # unrelated files in the output directories.
-    for stale_dir in (images_dir, masks_dir):
-        for stale_file in stale_dir.glob(f"{prefix}_*.tif"):
-            stale_file.unlink()
 
     is_vector = label_path.suffix.lower() in VECTOR_EXTENSIONS
     gdf = None
@@ -219,7 +216,10 @@ def prepare_training_tiles(
         img_nodata = nodata_value if nodata_value is not None else img_src.nodata
 
         if is_vector:
-            gdf = gpd.read_file(label_path)
+            if label_path.suffix.lower() == ".parquet":
+                gdf = gpd.read_parquet(label_path)
+            else:
+                gdf = gpd.read_file(label_path)
             if img_crs is not None and gdf.crs is not None and gdf.crs != img_crs:
                 gdf = gdf.to_crs(img_crs)
             if not gdf.empty:
@@ -234,6 +234,13 @@ def prepare_training_tiles(
                 )
 
         try:
+            images_dir.mkdir(parents=True, exist_ok=True)
+            masks_dir.mkdir(parents=True, exist_ok=True)
+            tile_pattern = re.compile(rf"^{re.escape(prefix)}_\d{{5}}\.tif$")
+            for stale_dir in (images_dir, masks_dir):
+                for entry in stale_dir.iterdir():
+                    if entry.is_file() and tile_pattern.match(entry.name):
+                        entry.unlink()
             step_y = tile_h - overlap
             step_x = tile_w - overlap
 
@@ -660,6 +667,9 @@ class GeoSAMDataset(Dataset):
             ``(M, H, W)``) and normalized ``"instance_boxes"`` (shape
             ``(M, 4)``) for all foreground instances in the tile (useful for
             SAM 3 fine-tuning). Defaults to False.
+        max_instances: Optional cap on the number of instances returned per
+            tile when ``return_all_instances=True`` (keeps the largest
+            instances by pixel area). Defaults to None.
         seed: Optional random seed for deterministic prompt sampling and
             augmentations.
     """
@@ -681,6 +691,7 @@ class GeoSAMDataset(Dataset):
         target_size: Optional[Union[int, Tuple[int, int]]] = None,
         text_prompt: Optional[str] = None,
         return_all_instances: bool = False,
+        max_instances: Optional[int] = None,
         seed: Optional[int] = None,
     ) -> None:
         if images_dir is not None and masks_dir is not None:
@@ -729,13 +740,14 @@ class GeoSAMDataset(Dataset):
         )
         self.text_prompt = text_prompt
         self.return_all_instances = return_all_instances
+        self.max_instances = max_instances
         self.seed = seed
         self.rng = np.random.default_rng(seed)
         self._worker_seeded_id: Optional[int] = None
 
     def _get_item_rng(self, idx: int) -> np.random.Generator:
         if not self.augment and self.seed is not None:
-            return np.random.default_rng([self.seed, idx])
+            return np.random.default_rng([self.seed, idx % len(self)])
         worker_info = torch.utils.data.get_worker_info()
         if worker_info is not None and self._worker_seeded_id != worker_info.id:
             base_seed = worker_info.seed if self.seed is None else self.seed
@@ -795,7 +807,9 @@ class GeoSAMDataset(Dataset):
         if self.text_prompt is not None:
             sample["text_prompt"] = self.text_prompt
         if self.return_all_instances:
-            inst_masks, inst_boxes = _extract_instances_from_mask(mask)
+            inst_masks, inst_boxes = _extract_instances_from_mask(
+                mask, max_instances=self.max_instances
+            )
             sample["instance_masks"] = inst_masks
             sample["instance_boxes"] = inst_boxes
             sample["mask"] = torch.from_numpy((mask > 0).astype(np.float32)).unsqueeze(
@@ -907,7 +921,22 @@ class TorchGeoSAMDataset(Dataset):
             ``max_retries`` times when a sampled patch contains no foreground
             pixels. Defaults to True.
         max_retries: Maximum retries when ``skip_empty=True``. Defaults to 20.
+        text_prompt: Optional concept text prompt (e.g., ``"building"``) stored
+            on each sample for SAM 3 fine-tuning. Defaults to None.
+        return_all_instances: If True, include ``"instance_masks"`` and
+            normalized ``"instance_boxes"`` for all foreground instances in the
+            sampled patch. Defaults to False.
+        max_instances: Optional cap on instances per patch when
+            ``return_all_instances=True`` (keeps the largest instances).
+            Defaults to None.
         seed: Optional random seed.
+
+    Note:
+        ``__len__`` is fixed at construction because spatial queries are
+        materialized per epoch. :meth:`SamGeoFinetuner.train` automatically
+        calls :meth:`refresh_queries` on the training dataset between epochs
+        for ``sampler_type="random"``; validation datasets remain fixed across
+        epochs (prefer ``sampler_type="grid"`` for validation).
     """
 
     def __init__(
@@ -942,6 +971,7 @@ class TorchGeoSAMDataset(Dataset):
         max_retries: int = 20,
         text_prompt: Optional[str] = None,
         return_all_instances: bool = False,
+        max_instances: Optional[int] = None,
         seed: Optional[int] = None,
     ) -> None:
         try:
@@ -976,12 +1006,18 @@ class TorchGeoSAMDataset(Dataset):
 
         if sampler is None:
             if sampler_type == "random":
-                gen = torch.Generator()
-                if seed is not None:
-                    gen.manual_seed(seed)
-                sampler = RandomGeoSampler(
-                    geo_dataset, size=patch_size, length=length, generator=gen
-                )
+                sampler_params = inspect.signature(RandomGeoSampler.__init__).parameters
+                if "generator" in sampler_params:
+                    gen = torch.Generator()
+                    if seed is not None:
+                        gen.manual_seed(seed)
+                    sampler = RandomGeoSampler(
+                        geo_dataset, size=patch_size, length=length, generator=gen
+                    )
+                else:
+                    sampler = RandomGeoSampler(
+                        geo_dataset, size=patch_size, length=length
+                    )
             elif sampler_type == "grid":
                 sampler = GridGeoSampler(
                     geo_dataset,
@@ -1008,6 +1044,7 @@ class TorchGeoSAMDataset(Dataset):
         self.max_retries = max(1, int(max_retries))
         self.text_prompt = text_prompt
         self.return_all_instances = return_all_instances
+        self.max_instances = max_instances
         self.seed = seed
         self.rng = np.random.default_rng(seed)
         self._worker_seeded_id: Optional[int] = None
@@ -1083,7 +1120,7 @@ class TorchGeoSAMDataset(Dataset):
             mask_np = mask_np[0]
 
         item_rng = (
-            np.random.default_rng([self.seed, idx])
+            np.random.default_rng([self.seed, idx % len(self)])
             if (not self.augment and self.seed is not None)
             else self.rng
         )
@@ -1112,7 +1149,9 @@ class TorchGeoSAMDataset(Dataset):
         if self.text_prompt is not None:
             out["text_prompt"] = self.text_prompt
         if self.return_all_instances:
-            inst_masks, inst_boxes = _extract_instances_from_mask(mask_np)
+            inst_masks, inst_boxes = _extract_instances_from_mask(
+                mask_np, max_instances=self.max_instances
+            )
             out["instance_masks"] = inst_masks
             out["instance_boxes"] = inst_boxes
             out["mask"] = torch.from_numpy((mask_np > 0).astype(np.float32)).unsqueeze(

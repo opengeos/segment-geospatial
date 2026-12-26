@@ -1129,17 +1129,44 @@ def test_prepare_training_tiles_cleans_stale_tiles_same_prefix(tmp_path):
     )
     assert first["num_tiles"] == 4
 
-    # Add an unrelated file with a different prefix that must survive
+    # Add an unrelated file and a prefix collision; both must survive
     keep_img = Path(first["images_dir"]) / "other_00000.tif"
     keep_img.write_bytes(b"keep")
+    keep_collision = Path(first["images_dir"]) / "scene_extra_00000.tif"
+    keep_collision.write_bytes(b"keep-collision")
 
     second = prepare_training_tiles(
         img_path, msk_path, out_dir, tile_size=128, prefix="scene"
     )
     assert second["num_tiles"] == 1
-    remaining_scene = list(Path(first["images_dir"]).glob("scene_*.tif"))
+    remaining_scene = [
+        p
+        for p in Path(first["images_dir"]).glob("scene_*.tif")
+        if p.name != "scene_extra_00000.tif"
+    ]
     assert len(remaining_scene) == 1
     assert keep_img.exists()
+    assert keep_collision.exists()
+
+    # Invalid mismatched mask dimensions must NOT delete existing tiles
+    bad_msk = tmp_path / "bad_mask.tif"
+    with rasterio.open(
+        bad_msk,
+        "w",
+        driver="GTiff",
+        height=32,
+        width=32,
+        count=1,
+        dtype="uint8",
+        crs="EPSG:32611",
+        transform=from_origin(500000.0, 4000000.0, 1.0, 1.0),
+    ) as dst:
+        dst.write(np.zeros((32, 32), dtype=np.uint8), 1)
+    with pytest.raises(ValueError, match="does not match"):
+        prepare_training_tiles(
+            img_path, bad_msk, out_dir, tile_size=128, prefix="scene"
+        )
+    assert Path(second["image_paths"][0]).exists()
 
 
 def test_geosam_dataset_deterministic_validation_indexing(tmp_path):
@@ -1157,8 +1184,10 @@ def test_geosam_dataset_deterministic_validation_indexing(tmp_path):
     )
     first_call = val_ds[0]
     second_call = val_ds[0]
+    neg_call = val_ds[-1]
     assert torch.equal(first_call["mask"], second_call["mask"])
     assert torch.equal(first_call["boxes"], second_call["boxes"])
+    assert torch.equal(first_call["mask"], neg_call["mask"])
 
 
 def test_torchgeo_dataset_picklable_and_refresh_queries(tmp_path):
