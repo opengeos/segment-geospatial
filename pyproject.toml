@@ -89,10 +89,11 @@ api = [
 ]
 finetune = [
     "segment_geospatial[core]",
+    "scipy",
     "torchgeo",
 ]
 all = [
-    "segment-geospatial[hq, fer, samgeo, samgeo2, samgeo3, text, api, finetune]",
+    "segment-geospatial[hq, fer, samgeo, samgeo2, samgeo3, text, api]",
 ]
 extra = [
     "leafmap",

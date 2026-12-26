@@ -181,6 +181,36 @@ class SamGeo2:
         if video:
             automatic = False
 
+        common_build_kwargs = {
+            "device": device,
+            "mode": mode,
+            "hydra_overrides_extra": hydra_overrides_extra,
+            "apply_postprocessing": apply_postprocessing,
+        }
+        auto_kwargs = {
+            "points_per_side": points_per_side,
+            "points_per_batch": points_per_batch,
+            "pred_iou_thresh": pred_iou_thresh,
+            "stability_score_thresh": stability_score_thresh,
+            "stability_score_offset": stability_score_offset,
+            "mask_threshold": mask_threshold,
+            "box_nms_thresh": box_nms_thresh,
+            "crop_n_layers": crop_n_layers,
+            "crop_nms_thresh": crop_nms_thresh,
+            "crop_overlap_ratio": crop_overlap_ratio,
+            "crop_n_points_downscale_factor": crop_n_points_downscale_factor,
+            "point_grids": point_grids,
+            "min_mask_region_area": min_mask_region_area,
+            "output_mode": output_mode,
+            "use_m2m": use_m2m,
+            "multimask_output": multimask_output,
+        }
+        pred_kwargs = {
+            "mask_threshold": mask_threshold,
+            "max_hole_area": max_hole_area,
+            "max_sprinkle_area": max_sprinkle_area,
+        }
+
         if checkpoint is not None:
             if not os.path.exists(checkpoint):
                 raise FileNotFoundError(f"Checkpoint file not found: {checkpoint}")
@@ -195,97 +225,36 @@ class SamGeo2:
                 self.predictor = build_sam2_video_predictor(
                     config_file=config_file,
                     ckpt_path=checkpoint,
-                    device=device,
-                    mode=mode,
-                    hydra_overrides_extra=hydra_overrides_extra,
-                    apply_postprocessing=apply_postprocessing,
+                    **common_build_kwargs,
                     **kwargs,
                 )
             else:
                 sam_model = build_sam2(
                     config_file=config_file,
                     ckpt_path=checkpoint,
-                    device=device,
-                    mode=mode,
-                    hydra_overrides_extra=hydra_overrides_extra,
-                    apply_postprocessing=apply_postprocessing,
+                    **common_build_kwargs,
                 )
                 if automatic:
                     self.mask_generator = SAM2AutomaticMaskGenerator(
-                        sam_model,
-                        points_per_side=points_per_side,
-                        points_per_batch=points_per_batch,
-                        pred_iou_thresh=pred_iou_thresh,
-                        stability_score_thresh=stability_score_thresh,
-                        stability_score_offset=stability_score_offset,
-                        mask_threshold=mask_threshold,
-                        box_nms_thresh=box_nms_thresh,
-                        crop_n_layers=crop_n_layers,
-                        crop_nms_thresh=crop_nms_thresh,
-                        crop_overlap_ratio=crop_overlap_ratio,
-                        crop_n_points_downscale_factor=crop_n_points_downscale_factor,
-                        point_grids=point_grids,
-                        min_mask_region_area=min_mask_region_area,
-                        output_mode=output_mode,
-                        use_m2m=use_m2m,
-                        multimask_output=multimask_output,
-                        **kwargs,
+                        sam_model, **auto_kwargs, **kwargs
                     )
                 else:
                     self.predictor = SAM2ImagePredictor(
-                        sam_model,
-                        mask_threshold=mask_threshold,
-                        max_hole_area=max_hole_area,
-                        max_sprinkle_area=max_sprinkle_area,
-                        **kwargs,
+                        sam_model, **pred_kwargs, **kwargs
                     )
             return
 
         if automatic:
             self.mask_generator = SAM2AutomaticMaskGenerator.from_pretrained(
-                model_id,
-                device=device,
-                mode=mode,
-                hydra_overrides_extra=hydra_overrides_extra,
-                apply_postprocessing=apply_postprocessing,
-                points_per_side=points_per_side,
-                points_per_batch=points_per_batch,
-                pred_iou_thresh=pred_iou_thresh,
-                stability_score_thresh=stability_score_thresh,
-                stability_score_offset=stability_score_offset,
-                mask_threshold=mask_threshold,
-                box_nms_thresh=box_nms_thresh,
-                crop_n_layers=crop_n_layers,
-                crop_nms_thresh=crop_nms_thresh,
-                crop_overlap_ratio=crop_overlap_ratio,
-                crop_n_points_downscale_factor=crop_n_points_downscale_factor,
-                point_grids=point_grids,
-                min_mask_region_area=min_mask_region_area,
-                output_mode=output_mode,
-                use_m2m=use_m2m,
-                multimask_output=multimask_output,
-                **kwargs,
+                model_id, **common_build_kwargs, **auto_kwargs, **kwargs
             )
         elif video:
             self.predictor = SAM2VideoPredictor.from_pretrained(
-                model_id,
-                device=device,
-                mode=mode,
-                hydra_overrides_extra=hydra_overrides_extra,
-                apply_postprocessing=apply_postprocessing,
-                **kwargs,
+                model_id, **common_build_kwargs, **kwargs
             )
         else:
             self.predictor = SAM2ImagePredictor.from_pretrained(
-                model_id,
-                device=device,
-                mode=mode,
-                hydra_overrides_extra=hydra_overrides_extra,
-                apply_postprocessing=apply_postprocessing,
-                mask_threshold=mask_threshold,
-                max_hole_area=max_hole_area,
-                max_sprinkle_area=max_sprinkle_area,
-                **kwargs,
+                model_id, **common_build_kwargs, **pred_kwargs, **kwargs
             )
 
     def _model_autocast(self):

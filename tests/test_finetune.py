@@ -1000,6 +1000,127 @@ def test_finetuner_sam3_with_lora_and_instances(tmp_path):
     vanilla.load_state_dict(ckpt["model"], strict=True)
 
 
+def test_load_merged_checkpoint_into_lora_finetuner(tmp_path):
+    torch.manual_seed(0)
+    ft = SamGeoFinetuner(
+        model_version="sam",
+        model=_TinySam1(img_size=32),
+        device="cpu",
+        use_lora=True,
+        lora_rank=2,
+    )
+    with torch.no_grad():
+        ft.model.image_encoder.attn.qkv.lora_B.weight.fill_(0.2)
+    x = torch.randn(1, 3, 32, 32)
+    with torch.no_grad():
+        expected = ft.model.image_encoder(x)
+
+    ckpt_path = tmp_path / "merged.pth"
+    ft.save_checkpoint(ckpt_path, merge_lora=True)
+
+    ft_reloaded = SamGeoFinetuner(
+        model_version="sam",
+        model=_TinySam1(img_size=32),
+        device="cpu",
+        use_lora=True,
+        lora_rank=2,
+    )
+    ft_reloaded.load_checkpoint(ckpt_path, strict=True)
+    with torch.no_grad():
+        actual = ft_reloaded.model.image_encoder(x)
+    assert torch.allclose(expected, actual, atol=1e-5)
+
+
+def test_sam_loss_shape_alignment_and_iou_mismatch():
+    sam_loss = SAMLoss(iou_weight=1.0)
+    logits = torch.zeros((2, 1, 8, 8))
+    target_single = torch.ones((1, 1, 8, 8))
+    # Broadcasting single target across 2 masks with matching 2 IoU predictions works
+    loss = sam_loss(logits, target_single, iou_predictions=torch.zeros((2, 1)))
+    assert torch.isfinite(loss)
+
+    # Mismatched IoU prediction count raises ValueError instead of silently broadcasting
+    with pytest.raises(ValueError, match="iou_predictions"):
+        sam_loss(logits, target_single, iou_predictions=torch.zeros((3, 1)))
+
+
+def test_extract_instances_bool_and_max_instances():
+    mask = np.zeros((32, 32), dtype=np.uint8)
+    mask[0:4, 0:4] = 1  # area 16
+    mask[8:18, 8:18] = 2  # area 100
+    mask[20:26, 20:26] = 3  # area 36
+
+    inst_masks, inst_boxes = finetune._extract_instances_from_mask(
+        mask, max_instances=2
+    )
+    assert inst_masks.dtype == torch.bool
+    assert inst_masks.shape == (2, 32, 32)
+    assert inst_boxes.shape == (2, 4)
+    # Keeps the two largest instances (areas 100 and 36)
+    areas = sorted(int(m.sum().item()) for m in inst_masks)
+    assert areas == [36, 100]
+
+
+def test_sam3_frozen_encoders_with_processor_objects(tmp_path):
+    """Exercise the processor != None and frozen vision_embeds/text_embeds path."""
+    img_path, msk_path, _ = _write_synthetic_geotiff_and_labels(tmp_path)
+    summary = prepare_training_tiles(
+        img_path, msk_path, tmp_path / "tiles", tile_size=64
+    )
+    ds = GeoSAMDataset(
+        image_paths=summary["image_paths"][:2],
+        mask_paths=summary["mask_paths"][:2],
+        text_prompt="building",
+        return_all_instances=True,
+        seed=0,
+    )
+
+    class _FakeProcessor:
+        def __call__(self, images, text, return_tensors="pt"):
+            b = len(images)
+            return {
+                "pixel_values": torch.zeros((b, 3, 64, 64), dtype=torch.float32),
+                "input_ids": torch.ones((b, 4), dtype=torch.long),
+                "attention_mask": torch.ones((b, 4), dtype=torch.long),
+            }
+
+    called = {"vision_embeds": False, "text_embeds": False}
+
+    class _StrictSam3(_TinySam3):
+        def forward(
+            self,
+            pixel_values=None,
+            vision_embeds=None,
+            input_ids=None,
+            attention_mask=None,
+            text_embeds=None,
+        ):
+            called["vision_embeds"] = vision_embeds is not None
+            called["text_embeds"] = text_embeds is not None
+            return super().forward(
+                pixel_values=pixel_values,
+                vision_embeds=vision_embeds,
+                input_ids=input_ids,
+                attention_mask=attention_mask,
+                text_embeds=text_embeds,
+            )
+
+    ft = SamGeoFinetuner(
+        model_version="sam3",
+        model=_StrictSam3(image_size=64),
+        processor=_FakeProcessor(),
+        device="cpu",
+        freeze_image_encoder=True,
+        freeze_prompt_encoder=True,
+        freeze_mask_decoder=False,
+        use_lora=False,
+    )
+    stats = ft.evaluate(ds, batch_size=2, mixed_precision=False)
+    assert called["vision_embeds"] is True
+    assert called["text_embeds"] is True
+    assert np.isfinite(stats["loss"])
+
+
 def test_top_level_exports():
     import samgeo
 

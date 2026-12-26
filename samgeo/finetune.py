@@ -954,34 +954,35 @@ class TorchGeoSAMDataset(Dataset):
         self.return_all_instances = return_all_instances
         self.rng = np.random.default_rng(seed)
 
-        # Pre-materialize grid queries for deterministic random-access indexing
-        self._grid_queries: Optional[List[Any]] = (
-            list(sampler) if sampler_type == "grid" else None
-        )
+        # Pre-materialize queries so every index maps to a distinct patch and
+        # multi-worker DataLoaders do not duplicate samples. For validation,
+        # prefer sampler_type="grid" for deterministic spatial coverage.
+        self._queries: List[Any] = list(sampler)
+        self._retry_iter: Optional[Any] = None
 
     def __len__(self) -> int:
-        if self._grid_queries is not None:
-            return len(self._grid_queries)
-        return len(self.sampler)
+        return len(self._queries)
 
     def _fetch_raw_sample(self, idx: int) -> Dict[str, Any]:
-        if self._grid_queries is not None:
-            return self.geo_dataset[self._grid_queries[idx]]
+        sample = self.geo_dataset[self._queries[idx]]
+        if self.sampler_type == "grid" or not self.skip_empty:
+            return sample
 
-        sample = None
-        retries = self.max_retries if self.skip_empty else 1
-        sampler_iter = iter(self.sampler)
-        for _ in range(retries):
+        if bool((sample["mask"] > 0).any()):
+            return sample
+
+        for _ in range(self.max_retries - 1):
+            if self._retry_iter is None:
+                self._retry_iter = iter(self.sampler)
             try:
-                query = next(sampler_iter)
+                query = next(self._retry_iter)
             except StopIteration:
-                sampler_iter = iter(self.sampler)
-                query = next(sampler_iter)
+                self._retry_iter = iter(self.sampler)
+                query = next(self._retry_iter)
             sample = self.geo_dataset[query]
-            mask = sample["mask"]
-            if not self.skip_empty or bool((mask > 0).any()):
+            if bool((sample["mask"] > 0).any()):
                 return sample
-        return sample  # type: ignore[return-value]
+        return sample
 
     def __getitem__(self, idx: int) -> Dict[str, Any]:
         raw = self._fetch_raw_sample(idx)
@@ -1135,6 +1136,16 @@ class SAMLoss(nn.Module):
     ) -> torch.Tensor:
         logits_f = logits.float()
         targets_f = targets.float()
+        if targets_f.ndim == logits_f.ndim - 1:
+            targets_f = targets_f.unsqueeze(1)
+        if targets_f.shape != logits_f.shape:
+            if targets_f.shape[0] == 1 and logits_f.shape[0] > 1:
+                targets_f = targets_f.expand_as(logits_f)
+            else:
+                raise ValueError(
+                    f"Target shape {tuple(targets_f.shape)} does not match "
+                    f"logits shape {tuple(logits_f.shape)}."
+                )
         loss = logits_f.new_tensor(0.0)
 
         if self.focal_weight > 0:
@@ -1154,6 +1165,11 @@ class SAMLoss(nn.Module):
                     union > 0, inter / union.clamp(min=1e-6), torch.ones_like(union)
                 )
             pred_iou = iou_predictions.float().reshape(-1)
+            if pred_iou.shape != actual_iou.shape:
+                raise ValueError(
+                    f"iou_predictions count ({pred_iou.numel()}) does not match "
+                    f"mask batch size ({actual_iou.numel()})."
+                )
             loss = loss + self.iou_weight * F.mse_loss(pred_iou, actual_iou)
 
         return loss
@@ -1384,6 +1400,7 @@ def get_merged_state_dict(model: nn.Module) -> Dict[str, torch.Tensor]:
 
 def _extract_instances_from_mask(
     mask: np.ndarray,
+    max_instances: Optional[int] = None,
 ) -> Tuple[torch.Tensor, torch.Tensor]:
     """Extract all foreground instance masks and normalized XYXY boxes.
 
@@ -1391,10 +1408,12 @@ def _extract_instances_from_mask(
         mask: 2D numpy mask array (binary or integer instance IDs where 0 is
             background). If only one non-zero value is present, connected
             components are used to separate individual objects.
+        max_instances: Optional cap on the number of instances returned per
+            tile. When exceeded, keeps the largest instances by pixel area.
 
     Returns:
         Tuple of ``(instance_masks, instance_boxes)`` where
-        ``instance_masks`` has shape ``(M, H, W)`` float32 in ``{0, 1}`` and
+        ``instance_masks`` has shape ``(M, H, W)`` ``torch.bool`` and
         ``instance_boxes`` has shape ``(M, 4)`` float32 normalized to ``[0, 1]``
         in ``[x0, y0, x1, y1]`` format.
     """
@@ -1404,7 +1423,7 @@ def _extract_instances_from_mask(
 
     if len(fg_ids) == 0:
         return (
-            torch.zeros((0, h, w), dtype=torch.float32),
+            torch.zeros((0, h, w), dtype=torch.bool),
             torch.zeros((0, 4), dtype=torch.float32),
         )
 
@@ -1416,28 +1435,33 @@ def _extract_instances_from_mask(
         working_mask = mask
         inst_ids = fg_ids.tolist()
 
-    masks_list: List[np.ndarray] = []
-    boxes_list: List[List[float]] = []
+    entries: List[Tuple[int, np.ndarray, List[float]]] = []
     for inst_id in inst_ids:
-        inst = (working_mask == inst_id).astype(np.float32)
-        ys, xs = np.where(inst > 0)
-        if len(xs) == 0:
+        inst = working_mask == inst_id
+        ys, xs = np.where(inst)
+        area = len(xs)
+        if area == 0:
             continue
         x0 = float(xs.min()) / float(max(1, w))
         y0 = float(ys.min()) / float(max(1, h))
         x1 = float(xs.max() + 1) / float(max(1, w))
         y1 = float(ys.max() + 1) / float(max(1, h))
-        masks_list.append(inst)
-        boxes_list.append([x0, y0, min(1.0, x1), min(1.0, y1)])
+        entries.append((area, inst, [x0, y0, min(1.0, x1), min(1.0, y1)]))
 
-    if not masks_list:
+    if not entries:
         return (
-            torch.zeros((0, h, w), dtype=torch.float32),
+            torch.zeros((0, h, w), dtype=torch.bool),
             torch.zeros((0, 4), dtype=torch.float32),
         )
 
+    if max_instances is not None and len(entries) > max_instances:
+        entries.sort(key=lambda item: item[0], reverse=True)
+        entries = entries[:max_instances]
+
+    masks_list = [e[1] for e in entries]
+    boxes_list = [e[2] for e in entries]
     return (
-        torch.from_numpy(np.stack(masks_list, axis=0)).float(),
+        torch.from_numpy(np.stack(masks_list, axis=0)).bool(),
         torch.tensor(boxes_list, dtype=torch.float32),
     )
 
@@ -2197,17 +2221,16 @@ class SamGeoFinetuner:
             )
 
             if "instance_masks" in sample and "instance_boxes" in sample:
-                gt_masks = sample["instance_masks"].to(self.device, dtype=torch.float32)
+                gt_masks_cpu = sample["instance_masks"]
                 gt_boxes = sample["instance_boxes"].to(self.device, dtype=torch.float32)
             else:
                 gt_np = (sample["mask"].squeeze(0).detach().cpu().numpy() > 0.5).astype(
                     np.uint8
                 )
                 gt_masks_cpu, gt_boxes_cpu = _extract_instances_from_mask(gt_np)
-                gt_masks = gt_masks_cpu.to(self.device, dtype=torch.float32)
                 gt_boxes = gt_boxes_cpu.to(self.device, dtype=torch.float32)
 
-            num_gt = gt_masks.shape[0]
+            num_gt = gt_masks_cpu.shape[0]
             mh, mw = int(pred_masks_q.shape[-2]), int(pred_masks_q.shape[-1])
             loss_i = pred_logits_q.new_tensor(0.0)
 
@@ -2237,9 +2260,15 @@ class SamGeoFinetuner:
             # 3. DETR Hungarian-matched query losses
             cls_targets = torch.zeros_like(pred_logits_q)
             if num_gt > 0:
-                gt_masks_small = F.interpolate(
-                    gt_masks.unsqueeze(1), size=(mh, mw), mode="nearest"
-                ).squeeze(1)
+                gt_masks_small = (
+                    F.interpolate(
+                        gt_masks_cpu.unsqueeze(1).to(dtype=torch.uint8),
+                        size=(mh, mw),
+                        mode="nearest",
+                    )
+                    .squeeze(1)
+                    .to(self.device, dtype=torch.float32)
+                )
                 q_ind, m_ind = _match_queries_to_targets(
                     pred_logits_q, pred_boxes_q, pred_masks_q, gt_boxes, gt_masks_small
                 )
@@ -2374,6 +2403,8 @@ class SamGeoFinetuner:
                 Defaults to True.
             save_best: Save the best checkpoint (lowest validation loss if
                 ``val_dataset`` is provided, otherwise lowest training loss).
+                When using ``save_best`` or ``early_stopping_patience``, pass a
+                ``val_dataset`` to avoid selecting checkpoints on training loss.
                 Defaults to True.
             save_last: Save the final epoch checkpoint. Defaults to True.
             merge_lora_on_save: When ``use_lora=True``, fold LoRA weights into
@@ -2469,7 +2500,7 @@ class SamGeoFinetuner:
 
         for epoch in range(1, epochs + 1):
             self._set_train_eval_modes(training=True)
-            running_loss = 0.0
+            running_loss_t: Optional[torch.Tensor] = None
             num_batches = 0
             optimizer.zero_grad(set_to_none=True)
 
@@ -2506,17 +2537,25 @@ class SamGeoFinetuner:
                         optimizer.step()
                     optimizer.zero_grad(set_to_none=True)
 
-                loss_val = float(loss.detach().item())
-                running_loss += loss_val
+                loss_detached = loss.detach().float()
+                running_loss_t = (
+                    loss_detached
+                    if running_loss_t is None
+                    else running_loss_t + loss_detached
+                )
                 num_batches += 1
                 if show_progress:
-                    pbar.set_postfix(loss=f"{loss_val:.4f}")
+                    pbar.set_postfix(loss=f"{float(loss_detached.item()):.4f}")
 
             current_lr = float(optimizer.param_groups[0]["lr"])
             if lr_sched is not None:
                 lr_sched.step()
 
-            avg_train_loss = running_loss / max(1, num_batches)
+            avg_train_loss = (
+                float(running_loss_t.item()) / max(1, num_batches)
+                if running_loss_t is not None
+                else 0.0
+            )
             history["train_loss"].append(avg_train_loss)
             history["lr"].append(current_lr)
 
@@ -2547,7 +2586,7 @@ class SamGeoFinetuner:
                 )
                 monitored_loss = val_stats["loss"]
 
-            if monitored_loss < history["best_loss"]:
+            if math.isfinite(monitored_loss) and monitored_loss < history["best_loss"]:
                 history["best_loss"] = monitored_loss
                 epochs_without_improvement = 0
                 if save_best:
@@ -2573,6 +2612,8 @@ class SamGeoFinetuner:
         if save_last:
             self.save_checkpoint(last_ckpt_path, merge_lora=merge_lora_on_save)
             history["last_checkpoint"] = str(last_ckpt_path)
+            if save_best and history["best_checkpoint"] is None:
+                history["best_checkpoint"] = history["last_checkpoint"]
 
         history_path = output_path / "history.json"
         with open(history_path, "w", encoding="utf-8") as f:
@@ -2701,6 +2742,12 @@ class SamGeoFinetuner:
     ) -> None:
         """Load weights from a saved checkpoint into the model.
 
+        If the live model has active :class:`LoRALinear` adapters and the
+        checkpoint contains merged (vanilla) linear keys, weights are remapped
+        into each adapter's ``base`` linear layer and ``lora_B`` is zeroed so
+        the model reproduces the loaded checkpoint exactly while remaining
+        trainable.
+
         Args:
             path: Path to a checkpoint file saved by :meth:`save_checkpoint`, a
                 Hugging Face SAM 3 directory, or an official SAM checkpoint.
@@ -2711,18 +2758,49 @@ class SamGeoFinetuner:
             from transformers import Sam3Model
 
             loaded = Sam3Model.from_pretrained(ckpt_path)
-            self.model.load_state_dict(loaded.state_dict(), strict=strict)
-            return
-
-        ckpt = torch.load(ckpt_path, map_location=self.device, weights_only=True)
-        if (
-            isinstance(ckpt, dict)
-            and "model" in ckpt
-            and isinstance(ckpt["model"], dict)
-        ):
-            state_dict = ckpt["model"]
+            state_dict: Dict[str, torch.Tensor] = loaded.state_dict()
         else:
-            state_dict = ckpt
+            ckpt = torch.load(ckpt_path, map_location=self.device, weights_only=True)
+            if (
+                isinstance(ckpt, dict)
+                and "model" in ckpt
+                and isinstance(ckpt["model"], dict)
+            ):
+                state_dict = ckpt["model"]
+            else:
+                state_dict = ckpt
+
+        lora_modules = {
+            name: mod
+            for name, mod in self.model.named_modules()
+            if isinstance(mod, LoRALinear)
+        }
+        if lora_modules:
+            remapped = dict(state_dict)
+            did_remap = False
+            for name, lora_mod in lora_modules.items():
+                base_w_key = f"{name}.base.weight"
+                plain_w_key = f"{name}.weight"
+                if base_w_key not in remapped and plain_w_key in remapped:
+                    did_remap = True
+                    remapped[base_w_key] = remapped.pop(plain_w_key)
+                    plain_b_key = f"{name}.bias"
+                    if plain_b_key in remapped:
+                        remapped[f"{name}.base.bias"] = remapped.pop(plain_b_key)
+                    remapped[f"{name}.lora_A.weight"] = (
+                        lora_mod.lora_A.weight.detach().clone()
+                    )
+                    remapped[f"{name}.lora_B.weight"] = torch.zeros_like(
+                        lora_mod.lora_B.weight
+                    )
+            if did_remap:
+                logger.warning(
+                    "Remapped merged checkpoint weights into %d LoRA base layers "
+                    "(lora_B reset to zero).",
+                    len(lora_modules),
+                )
+            state_dict = remapped
+
         self.model.load_state_dict(state_dict, strict=strict)
 
     def to_samgeo(
