@@ -1121,6 +1121,122 @@ def test_sam3_frozen_encoders_with_processor_objects(tmp_path):
     assert np.isfinite(stats["loss"])
 
 
+def test_prepare_training_tiles_cleans_stale_tiles_same_prefix(tmp_path):
+    img_path, msk_path, _ = _write_synthetic_geotiff_and_labels(tmp_path)
+    out_dir = tmp_path / "tiles_reuse"
+    first = prepare_training_tiles(
+        img_path, msk_path, out_dir, tile_size=64, prefix="scene"
+    )
+    assert first["num_tiles"] == 4
+
+    # Add an unrelated file with a different prefix that must survive
+    keep_img = Path(first["images_dir"]) / "other_00000.tif"
+    keep_img.write_bytes(b"keep")
+
+    second = prepare_training_tiles(
+        img_path, msk_path, out_dir, tile_size=128, prefix="scene"
+    )
+    assert second["num_tiles"] == 1
+    remaining_scene = list(Path(first["images_dir"]).glob("scene_*.tif"))
+    assert len(remaining_scene) == 1
+    assert keep_img.exists()
+
+
+def test_geosam_dataset_deterministic_validation_indexing(tmp_path):
+    img_path, msk_path, _ = _write_synthetic_geotiff_and_labels(tmp_path)
+    summary = prepare_training_tiles(
+        img_path, msk_path, tmp_path / "tiles", tile_size=128
+    )
+    val_ds = GeoSAMDataset(
+        image_paths=summary["image_paths"],
+        mask_paths=summary["mask_paths"],
+        prompt_type="box",
+        bbox_shift=0,
+        augment=False,
+        seed=42,
+    )
+    first_call = val_ds[0]
+    second_call = val_ds[0]
+    assert torch.equal(first_call["mask"], second_call["mask"])
+    assert torch.equal(first_call["boxes"], second_call["boxes"])
+
+
+def test_torchgeo_dataset_picklable_and_refresh_queries(tmp_path):
+    import pickle
+
+    pytest.importorskip("torchgeo")
+    img_dir = tmp_path / "img"
+    msk_dir = tmp_path / "msk"
+    img_dir.mkdir()
+    msk_dir.mkdir()
+
+    transform = from_origin(500000.0, 4000000.0, 1.0, 1.0)
+    img = np.full((3, 128, 128), 80, dtype=np.uint8)
+    msk = np.zeros((1, 128, 128), dtype=np.uint8)
+    msk[0, 16:112, 16:112] = 1
+    with rasterio.open(
+        img_dir / "a.tif",
+        "w",
+        driver="GTiff",
+        height=128,
+        width=128,
+        count=3,
+        dtype="uint8",
+        crs="EPSG:32611",
+        transform=transform,
+    ) as dst:
+        dst.write(img)
+    with rasterio.open(
+        msk_dir / "a.tif",
+        "w",
+        driver="GTiff",
+        height=128,
+        width=128,
+        count=1,
+        dtype="uint8",
+        crs="EPSG:32611",
+        transform=transform,
+    ) as dst:
+        dst.write(msk)
+
+    ds = TorchGeoSAMDataset(
+        image_paths=str(img_dir),
+        mask_paths=str(msk_dir),
+        patch_size=64,
+        length=4,
+        sampler_type="random",
+        seed=42,
+    )
+    initial_queries = list(ds._queries)
+    ds.refresh_queries()
+    assert ds._queries != initial_queries
+
+    # Pickling must succeed even if _retry_iter was active
+    ds._retry_iter = iter([1, 2])
+    restored = pickle.loads(pickle.dumps(ds))
+    assert restored._retry_iter is None
+    assert restored[0]["image"].shape == (3, 64, 64)
+
+
+def test_extract_instances_zero_and_negative_max():
+    mask = np.ones((16, 16), dtype=np.uint8)
+    empty_m, empty_b = finetune._extract_instances_from_mask(mask, max_instances=0)
+    assert empty_m.shape == (0, 16, 16)
+    assert empty_b.shape == (0, 4)
+    with pytest.raises(ValueError, match="max_instances"):
+        finetune._extract_instances_from_mask(mask, max_instances=-1)
+
+
+def test_sam1_missing_explicit_checkpoint_raises(tmp_path):
+    with pytest.raises(FileNotFoundError, match="Checkpoint not found"):
+        SamGeoFinetuner(
+            model_version="sam",
+            model_type="vit_b",
+            checkpoint=str(tmp_path / "missing_sam.pth"),
+            device="cpu",
+        )
+
+
 def test_top_level_exports():
     import samgeo
 

@@ -203,6 +203,12 @@ def prepare_training_tiles(
     images_dir.mkdir(parents=True, exist_ok=True)
     masks_dir.mkdir(parents=True, exist_ok=True)
 
+    # Remove stale tiles from previous runs with the same prefix while preserving
+    # unrelated files in the output directories.
+    for stale_dir in (images_dir, masks_dir):
+        for stale_file in stale_dir.glob(f"{prefix}_*.tif"):
+            stale_file.unlink()
+
     is_vector = label_path.suffix.lower() in VECTOR_EXTENSIONS
     gdf = None
     mask_src = None
@@ -723,7 +729,19 @@ class GeoSAMDataset(Dataset):
         )
         self.text_prompt = text_prompt
         self.return_all_instances = return_all_instances
+        self.seed = seed
         self.rng = np.random.default_rng(seed)
+        self._worker_seeded_id: Optional[int] = None
+
+    def _get_item_rng(self, idx: int) -> np.random.Generator:
+        if not self.augment and self.seed is not None:
+            return np.random.default_rng([self.seed, idx])
+        worker_info = torch.utils.data.get_worker_info()
+        if worker_info is not None and self._worker_seeded_id != worker_info.id:
+            base_seed = worker_info.seed if self.seed is None else self.seed
+            self.rng = np.random.default_rng([base_seed, worker_info.id])
+            self._worker_seeded_id = worker_info.id
+        return self.rng
 
     def __len__(self) -> int:
         return len(self.image_paths)
@@ -731,6 +749,7 @@ class GeoSAMDataset(Dataset):
     def __getitem__(self, idx: int) -> Dict[str, Any]:
         image = common.read_image_for_sam(self.image_paths[idx], bands=self.bands)
         mask = _read_mask_array(self.mask_paths[idx])
+        item_rng = self._get_item_rng(idx)
 
         if mask.shape[:2] != image.shape[:2]:
             mask = cv2.resize(
@@ -747,7 +766,7 @@ class GeoSAMDataset(Dataset):
             ).astype(mask.dtype)
 
         if self.augment:
-            image, mask = _apply_geometric_augmentations(image, mask, self.rng)
+            image, mask = _apply_geometric_augmentations(image, mask, item_rng)
 
         binary_mask, prompts = extract_prompts_from_mask(
             mask,
@@ -757,7 +776,7 @@ class GeoSAMDataset(Dataset):
             num_neg_points=self.num_neg_points,
             instance_mode=self.instance_mode,
             split_connected_components=self.split_connected_components,
-            rng=self.rng,
+            rng=item_rng,
         )
 
         # HWC uint8 -> CHW float32 in [0, 255]
@@ -784,6 +803,55 @@ class GeoSAMDataset(Dataset):
             )
         sample.update(prompts)
         return sample
+
+
+def _build_torchgeo_subdataset(
+    kind: str,
+    paths: Any,
+    filename_glob: str,
+    crs: Any = None,
+    res: Any = None,
+) -> Any:
+    """Construct a picklable TorchGeo RasterDataset or VectorDataset."""
+    from torchgeo.datasets import RasterDataset, VectorDataset
+
+    if kind == "image":
+
+        class _PicklableImageRaster(RasterDataset):
+            is_image = True
+
+            def __reduce__(self):
+                return (
+                    _build_torchgeo_subdataset,
+                    ("image", paths, filename_glob, crs, res),
+                )
+
+        _PicklableImageRaster.filename_glob = filename_glob
+        return _PicklableImageRaster(paths, crs=crs, res=res)
+
+    if kind == "mask":
+
+        class _PicklableMaskRaster(RasterDataset):
+            is_image = False
+
+            def __reduce__(self):
+                return (
+                    _build_torchgeo_subdataset,
+                    ("mask", paths, filename_glob, crs, res),
+                )
+
+        _PicklableMaskRaster.filename_glob = filename_glob
+        return _PicklableMaskRaster(paths, crs=crs, res=res)
+
+    class _PicklableVectorLabel(VectorDataset):
+        def __reduce__(self):
+            return (
+                _build_torchgeo_subdataset,
+                ("vector", paths, filename_glob, crs, res),
+            )
+
+    _PicklableVectorLabel.filename_glob = filename_glob
+    return _PicklableVectorLabel(paths, crs=crs, res=res)
 
 
 class TorchGeoSAMDataset(Dataset):
@@ -877,7 +945,6 @@ class TorchGeoSAMDataset(Dataset):
         seed: Optional[int] = None,
     ) -> None:
         try:
-            from torchgeo.datasets import RasterDataset, VectorDataset
             from torchgeo.samplers import GridGeoSampler, RandomGeoSampler
         except ImportError as e:
             raise ImportError(
@@ -894,26 +961,15 @@ class TorchGeoSAMDataset(Dataset):
                     "mask_paths or vector_paths."
                 )
 
-            class _SamGeoImageRaster(RasterDataset):
-                is_image = True
-                filename_glob = image_glob
-
-            img_ds = _SamGeoImageRaster(image_paths)
+            img_ds = _build_torchgeo_subdataset("image", image_paths, image_glob)
 
             if mask_paths is not None:
-
-                class _SamGeoMaskRaster(RasterDataset):
-                    is_image = False
-                    filename_glob = mask_glob
-
-                lbl_ds = _SamGeoMaskRaster(mask_paths, crs=img_ds.crs, res=img_ds.res)
+                lbl_ds = _build_torchgeo_subdataset(
+                    "mask", mask_paths, mask_glob, crs=img_ds.crs, res=img_ds.res
+                )
             else:
-
-                class _SamGeoVectorLabel(VectorDataset):
-                    filename_glob = vector_glob
-
-                lbl_ds = _SamGeoVectorLabel(
-                    vector_paths, crs=img_ds.crs, res=img_ds.res
+                lbl_ds = _build_torchgeo_subdataset(
+                    "vector", vector_paths, vector_glob, crs=img_ds.crs, res=img_ds.res
                 )
 
             geo_dataset = img_ds & lbl_ds
@@ -952,18 +1008,48 @@ class TorchGeoSAMDataset(Dataset):
         self.max_retries = max(1, int(max_retries))
         self.text_prompt = text_prompt
         self.return_all_instances = return_all_instances
+        self.seed = seed
         self.rng = np.random.default_rng(seed)
+        self._worker_seeded_id: Optional[int] = None
 
-        # Pre-materialize queries so every index maps to a distinct patch and
-        # multi-worker DataLoaders do not duplicate samples. For validation,
-        # prefer sampler_type="grid" for deterministic spatial coverage.
+        # Pre-materialize queries per epoch so every index maps to a distinct
+        # patch and multi-worker DataLoaders do not duplicate samples. For
+        # random sampling, call refresh_queries() between epochs (done
+        # automatically by SamGeoFinetuner.train). For validation, prefer
+        # sampler_type="grid" for deterministic spatial coverage.
         self._queries: List[Any] = list(sampler)
         self._retry_iter: Optional[Any] = None
+
+    def __getstate__(self) -> Dict[str, Any]:
+        state = self.__dict__.copy()
+        state["_retry_iter"] = None
+        state["_worker_seeded_id"] = None
+        return state
+
+    def refresh_queries(self) -> None:
+        """Draw a fresh set of spatial queries for random sampling between epochs."""
+        if self.sampler_type == "random":
+            self._queries = list(self.sampler)
+            self._retry_iter = None
+
+    def _ensure_worker_seeded(self) -> None:
+        worker_info = torch.utils.data.get_worker_info()
+        if worker_info is not None and self._worker_seeded_id != worker_info.id:
+            base_seed = worker_info.seed if self.seed is None else self.seed
+            self.rng = np.random.default_rng([base_seed, worker_info.id])
+            gen = getattr(self.sampler, "generator", None)
+            if isinstance(gen, torch.Generator):
+                worker_gen = torch.Generator()
+                worker_gen.manual_seed(int(base_seed) + 100003 * (worker_info.id + 1))
+                self.sampler.generator = worker_gen
+                self._retry_iter = None
+            self._worker_seeded_id = worker_info.id
 
     def __len__(self) -> int:
         return len(self._queries)
 
     def _fetch_raw_sample(self, idx: int) -> Dict[str, Any]:
+        self._ensure_worker_seeded()
         sample = self.geo_dataset[self._queries[idx]]
         if self.sampler_type == "grid" or not self.skip_empty:
             return sample
@@ -996,8 +1082,14 @@ class TorchGeoSAMDataset(Dataset):
         if mask_np.ndim == 3:
             mask_np = mask_np[0]
 
+        item_rng = (
+            np.random.default_rng([self.seed, idx])
+            if (not self.augment and self.seed is not None)
+            else self.rng
+        )
+
         if self.augment:
-            rgb, mask_np = _apply_geometric_augmentations(rgb, mask_np, self.rng)
+            rgb, mask_np = _apply_geometric_augmentations(rgb, mask_np, item_rng)
 
         binary_mask, prompts = extract_prompts_from_mask(
             mask_np,
@@ -1007,7 +1099,7 @@ class TorchGeoSAMDataset(Dataset):
             num_neg_points=self.num_neg_points,
             instance_mode=self.instance_mode,
             split_connected_components=self.split_connected_components,
-            rng=self.rng,
+            rng=item_rng,
         )
 
         out: Dict[str, Any] = {
@@ -1454,9 +1546,19 @@ def _extract_instances_from_mask(
             torch.zeros((0, 4), dtype=torch.float32),
         )
 
-    if max_instances is not None and len(entries) > max_instances:
-        entries.sort(key=lambda item: item[0], reverse=True)
-        entries = entries[:max_instances]
+    if max_instances is not None:
+        if max_instances < 0:
+            raise ValueError(
+                f"max_instances must be non-negative, got {max_instances}."
+            )
+        if max_instances == 0:
+            return (
+                torch.zeros((0, h, w), dtype=torch.bool),
+                torch.zeros((0, 4), dtype=torch.float32),
+            )
+        if len(entries) > max_instances:
+            entries.sort(key=lambda item: item[0], reverse=True)
+            entries = entries[:max_instances]
 
     masks_list = [e[1] for e in entries]
     boxes_list = [e[2] for e in entries]
@@ -1720,10 +1822,12 @@ class SamGeoFinetuner:
                 f"Unknown SAM model_type '{model_type}'. "
                 f"Choose from {list(sam_model_registry.keys())}."
             )
-        if checkpoint is None or not os.path.exists(checkpoint):
+        if checkpoint is None:
             checkpoint = common.download_checkpoint(
                 model_type, checkpoint_dir, hq=False
             )
+        elif not os.path.exists(checkpoint):
+            raise FileNotFoundError(f"Checkpoint not found: {checkpoint}")
         self.checkpoint = checkpoint
         return sam_model_registry[model_type](checkpoint=checkpoint)
 
@@ -2019,26 +2123,35 @@ class SamGeoFinetuner:
         input_tensor = torch.stack(preprocessed_images, dim=0)
         batch_size = input_tensor.shape[0]
 
-        def _encode_images() -> Tuple[torch.Tensor, List[torch.Tensor]]:
-            backbone_out = self.model.forward_image(input_tensor)
-            _, vision_feats, _, feat_sizes = self.model._prepare_backbone_features(
-                backbone_out
-            )
-            if getattr(self.model, "directly_add_no_mem_embed", False):
-                vision_feats[-1] = vision_feats[-1] + self.model.no_mem_embed
-            feats = [
-                feat.permute(1, 2, 0).view(batch_size, -1, *feat_size)
-                for feat, feat_size in zip(
-                    vision_feats[::-1], feat_sizes[::-1], strict=False
-                )
-            ][::-1]
-            return feats[-1], feats[:-1]
-
         if self._image_encoder_requires_grad() and torch.is_grad_enabled():
-            image_embed, high_res_feats = _encode_images()
+            backbone_out = self.model.forward_image(input_tensor)
+        elif getattr(self.model, "use_high_res_features_in_sam", False):
+            # Keep sam_mask_decoder.conv_s0 / conv_s1 outside no_grad so those
+            # trainable decoder projections still receive gradients when the
+            # image encoder itself is frozen.
+            with torch.no_grad():
+                backbone_out = self.model.image_encoder(input_tensor)
+            backbone_out = backbone_out.copy()
+            backbone_fpn = list(backbone_out["backbone_fpn"])
+            backbone_fpn[0] = self.model.sam_mask_decoder.conv_s0(backbone_fpn[0])
+            backbone_fpn[1] = self.model.sam_mask_decoder.conv_s1(backbone_fpn[1])
+            backbone_out["backbone_fpn"] = backbone_fpn
         else:
             with torch.no_grad():
-                image_embed, high_res_feats = _encode_images()
+                backbone_out = self.model.forward_image(input_tensor)
+
+        _, vision_feats, _, feat_sizes = self.model._prepare_backbone_features(
+            backbone_out
+        )
+        if getattr(self.model, "directly_add_no_mem_embed", False):
+            vision_feats[-1] = vision_feats[-1] + self.model.no_mem_embed
+        feats = [
+            feat.permute(1, 2, 0).view(batch_size, -1, *feat_size)
+            for feat, feat_size in zip(
+                vision_feats[::-1], feat_sizes[::-1], strict=False
+            )
+        ][::-1]
+        image_embed, high_res_feats = feats[-1], feats[:-1]
 
         pred_logits_list: List[torch.Tensor] = []
         iou_preds_list: List[torch.Tensor] = []
@@ -2499,9 +2612,13 @@ class SamGeoFinetuner:
         last_ckpt_path = output_path / f"last_{self.model_version}{ckpt_ext}"
 
         for epoch in range(1, epochs + 1):
+            if epoch > 1 and isinstance(train_dataset, TorchGeoSAMDataset):
+                train_dataset.refresh_queries()
+
             self._set_train_eval_modes(training=True)
             running_loss_t: Optional[torch.Tensor] = None
-            num_batches = 0
+            num_samples = 0
+            num_steps = len(train_loader)
             optimizer.zero_grad(set_to_none=True)
 
             pbar = tqdm(
@@ -2512,19 +2629,19 @@ class SamGeoFinetuner:
             )
 
             for step, batch in enumerate(pbar, start=1):
+                group_start = ((step - 1) // grad_accum_steps) * grad_accum_steps
+                group_size = min(grad_accum_steps, num_steps - group_start)
                 amp_ctx, _ = self._get_amp_context(mixed_precision)
                 with amp_ctx:
                     loss, _, _ = self._compute_batch_loss(batch)
-                    scaled_loss = loss / float(grad_accum_steps)
+                    scaled_loss = loss / float(max(1, group_size))
 
                 if use_scaler:
                     scaler.scale(scaled_loss).backward()
                 else:
                     scaled_loss.backward()
 
-                is_step_boundary = (step % grad_accum_steps == 0) or (
-                    step == len(train_loader)
-                )
+                is_step_boundary = (step % grad_accum_steps == 0) or (step == num_steps)
                 if is_step_boundary:
                     if max_grad_norm is not None:
                         if use_scaler:
@@ -2537,13 +2654,15 @@ class SamGeoFinetuner:
                         optimizer.step()
                     optimizer.zero_grad(set_to_none=True)
 
+                batch_len = len(batch)
                 loss_detached = loss.detach().float()
+                weighted_loss = loss_detached * float(batch_len)
                 running_loss_t = (
-                    loss_detached
+                    weighted_loss
                     if running_loss_t is None
-                    else running_loss_t + loss_detached
+                    else running_loss_t + weighted_loss
                 )
-                num_batches += 1
+                num_samples += batch_len
                 if show_progress:
                     pbar.set_postfix(loss=f"{float(loss_detached.item()):.4f}")
 
@@ -2552,7 +2671,7 @@ class SamGeoFinetuner:
                 lr_sched.step()
 
             avg_train_loss = (
-                float(running_loss_t.item()) / max(1, num_batches)
+                float(running_loss_t.item()) / max(1, num_samples)
                 if running_loss_t is not None
                 else 0.0
             )
@@ -2612,8 +2731,11 @@ class SamGeoFinetuner:
         if save_last:
             self.save_checkpoint(last_ckpt_path, merge_lora=merge_lora_on_save)
             history["last_checkpoint"] = str(last_ckpt_path)
-            if save_best and history["best_checkpoint"] is None:
-                history["best_checkpoint"] = history["last_checkpoint"]
+        if save_best and history["best_checkpoint"] is None:
+            logger.warning(
+                "No epoch achieved a finite monitored loss; "
+                "history['best_checkpoint'] remains None."
+            )
 
         history_path = output_path / "history.json"
         with open(history_path, "w", encoding="utf-8") as f:
@@ -2657,7 +2779,6 @@ class SamGeoFinetuner:
         )
 
         total_loss = 0.0
-        num_batches = 0
         metrics_acc = {"iou": 0.0, "dice": 0.0, "precision": 0.0, "recall": 0.0}
         num_samples = 0
 
@@ -2667,8 +2788,7 @@ class SamGeoFinetuner:
             amp_ctx, _ = self._get_amp_context(mixed_precision)
             with amp_ctx:
                 loss, preds, targets = self._compute_batch_loss(batch)
-            total_loss += float(loss.item())
-            num_batches += 1
+            total_loss += float(loss.item()) * len(batch)
 
             for pred, target in zip(preds, targets, strict=False):
                 m = compute_segmentation_metrics(pred, target, threshold=threshold)
@@ -2678,7 +2798,7 @@ class SamGeoFinetuner:
 
         denom = max(1, num_samples)
         return {
-            "loss": total_loss / max(1, num_batches),
+            "loss": total_loss / denom,
             "iou": metrics_acc["iou"] / denom,
             "dice": metrics_acc["dice"] / denom,
             "precision": metrics_acc["precision"] / denom,
@@ -2720,6 +2840,13 @@ class SamGeoFinetuner:
             }
 
         if self.model_version == "sam3" and hasattr(self.model, "save_pretrained"):
+            has_lora = any(isinstance(m, LoRALinear) for m in self.model.modules())
+            if has_lora and not merge_lora:
+                raise ValueError(
+                    "Saving an unmerged LoRA checkpoint in Hugging Face "
+                    "directory format is not supported for SAM 3; pass "
+                    "merge_lora=True."
+                )
             out_path.mkdir(parents=True, exist_ok=True)
             self.model.save_pretrained(out_path, state_dict=state_dict)
             if self.processor is not None and hasattr(

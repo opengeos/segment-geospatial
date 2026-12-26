@@ -90,7 +90,7 @@ api = [
 finetune = [
     "segment_geospatial[core]",
     "scipy",
-    "torchgeo",
+    "torchgeo>=0.7",
 ]
 all = [
     "segment-geospatial[hq, fer, samgeo, samgeo2, samgeo3, text, api]",

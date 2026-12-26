@@ -220,6 +220,11 @@ class SamGeo2:
                 build_sam2_video_predictor,
             )
 
+            if model_id not in HF_MODEL_ID_TO_FILENAMES:
+                valid = ", ".join(HF_MODEL_ID_TO_FILENAMES.keys())
+                raise ValueError(
+                    f"Unknown SAM 2 model_id '{model_id}'. Valid IDs: {valid}"
+                )
             config_file = HF_MODEL_ID_TO_FILENAMES[model_id][0]
             if video:
                 self.predictor = build_sam2_video_predictor(
