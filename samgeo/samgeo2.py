@@ -441,6 +441,8 @@ class SamGeo2:
                 resulting_mask = np.ones((h, w), dtype=dtype)
             resulting_borders = np.zeros((h, w), dtype=dtype)
 
+            kernel = common.prepare_erosion_kernel(erosion_kernel)
+
             for m in masks:
                 if min_size > 0 and m["area"] < min_size:
                     continue
@@ -450,8 +452,10 @@ class SamGeo2:
                 resulting_mask += mask
 
                 # Apply erosion to the mask
-                if erosion_kernel is not None:
-                    mask_erode = cv2.erode(mask, erosion_kernel, iterations=1)
+                if kernel is not None:
+                    mask_erode = cv2.erode(
+                        mask.astype(np.uint8, copy=False), kernel, iterations=1
+                    )
                     mask_erode = (mask_erode > 0).astype(dtype)
                     edge_mask = mask - mask_erode
                     resulting_borders += edge_mask

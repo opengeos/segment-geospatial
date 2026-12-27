@@ -158,3 +158,126 @@ class TestSamgeoBoxDispatch(unittest.TestCase):
         self._predict([10, 10, 150, 70], point_crs=None)
         self.predictor.predict.assert_called_once()
         self.predictor.predict_torch.assert_not_called()
+
+
+class TestSamgeoErosionKernel(unittest.TestCase):
+    """erosion_kernel erodes all sides of a mask, not just the top row."""
+
+    def _make_square_mask(self, size=9, start=1, stop=8):
+        import numpy as np
+
+        seg = np.zeros((size, size), dtype=bool)
+        seg[start:stop, start:stop] = True
+        return seg
+
+    def _make_sam(self, seg):
+        import numpy as np
+
+        sam = samgeo.SamGeo.__new__(samgeo.SamGeo)
+        sam.source = None
+        sam.image = np.zeros((seg.shape[0], seg.shape[1], 3), dtype=np.uint8)
+        sam.masks = [{"segmentation": seg, "area": int(seg.sum())}]
+        return sam
+
+    def test_save_masks_erodes_all_sides_with_tuple_kernels(self):
+        """(3, 3) removes a 1-px border and (5, 5) removes a 2-px border on all sides."""
+        import numpy as np
+
+        seg = self._make_square_mask(size=9, start=1, stop=8)  # 7x7 square
+        sam = self._make_sam(seg)
+
+        sam.save_masks(unique=False, erosion_kernel=None, mask_multiplier=1)
+        expected_none = np.zeros((9, 9), dtype=np.uint8)
+        expected_none[1:8, 1:8] = 1
+        np.testing.assert_array_equal(sam.objects, expected_none)
+
+        sam.save_masks(unique=False, erosion_kernel=(3, 3), mask_multiplier=1)
+        expected_3 = np.zeros((9, 9), dtype=np.uint8)
+        expected_3[2:7, 2:7] = 1
+        np.testing.assert_array_equal(sam.objects, expected_3)
+
+        sam.save_masks(unique=False, erosion_kernel=(5, 5), mask_multiplier=1)
+        expected_5 = np.zeros((9, 9), dtype=np.uint8)
+        expected_5[3:6, 3:6] = 1
+        np.testing.assert_array_equal(sam.objects, expected_5)
+
+        sam.save_masks(
+            unique=False,
+            erosion_kernel=np.ones((3, 3), dtype=np.uint8),
+            mask_multiplier=1,
+        )
+        np.testing.assert_array_equal(sam.objects, expected_3)
+
+    def test_call_erodes_all_sides_with_tuple_and_array_kernels(self):
+        """SamGeo.__call__ handles default tuple, custom tuple, and ndarray kernels."""
+        from unittest import mock
+
+        import numpy as np
+
+        seg = self._make_square_mask(size=9, start=1, stop=8)
+        sam = samgeo.SamGeo.__new__(samgeo.SamGeo)
+        sam.mask_generator = mock.MagicMock()
+        sam.mask_generator.generate.return_value = [
+            {"segmentation": seg, "area": int(seg.sum())}
+        ]
+        image = np.zeros((9, 9, 3), dtype=np.uint8)
+
+        expected_3 = np.zeros((9, 9), dtype=np.uint8)
+        expected_3[2:7, 2:7] = 1
+        expected_5 = np.zeros((9, 9), dtype=np.uint8)
+        expected_5[3:6, 3:6] = 1
+
+        np.testing.assert_array_equal(sam(image, mask_multiplier=1), expected_3)
+        np.testing.assert_array_equal(
+            sam(image, erosion_kernel=(5, 5), mask_multiplier=1), expected_5
+        )
+        np.testing.assert_array_equal(
+            sam(image, erosion_kernel=np.ones((3, 3), np.uint8), mask_multiplier=1),
+            expected_3,
+        )
+
+    def test_hq_sam_erodes_all_sides(self):
+        """hq_sam.SamGeo.save_masks and __call__ erode all sides for tuple kernels."""
+        import importlib
+        import sys
+        from unittest import mock
+
+        import numpy as np
+
+        fake_hq = mock.MagicMock()
+        fake_hq.SamPredictor = object
+        previous = sys.modules.pop("samgeo.hq_sam", None)
+        try:
+            with mock.patch.dict(sys.modules, {"segment_anything_hq": fake_hq}):
+                hq_sam = importlib.import_module("samgeo.hq_sam")
+        finally:
+            if previous is None:
+                sys.modules.pop("samgeo.hq_sam", None)
+            else:
+                sys.modules["samgeo.hq_sam"] = previous
+
+        seg = self._make_square_mask(size=9, start=1, stop=8)
+        sam = hq_sam.SamGeo.__new__(hq_sam.SamGeo)
+        sam.source = None
+        sam.image = np.zeros((9, 9, 3), dtype=np.uint8)
+        sam.masks = [{"segmentation": seg, "area": int(seg.sum())}]
+        sam.mask_generator = mock.MagicMock()
+        sam.mask_generator.generate.return_value = sam.masks
+
+        expected_3 = np.zeros((9, 9), dtype=np.uint8)
+        expected_3[2:7, 2:7] = 1
+        expected_5 = np.zeros((9, 9), dtype=np.uint8)
+        expected_5[3:6, 3:6] = 1
+
+        sam.save_masks(unique=False, erosion_kernel=(3, 3), mask_multiplier=1)
+        np.testing.assert_array_equal(sam.objects, expected_3)
+
+        sam.save_masks(unique=False, erosion_kernel=(5, 5), mask_multiplier=1)
+        np.testing.assert_array_equal(sam.objects, expected_5)
+
+        np.testing.assert_array_equal(
+            sam(sam.image, erosion_kernel=(3, 3), mask_multiplier=1), expected_3
+        )
+        np.testing.assert_array_equal(
+            sam(sam.image, erosion_kernel=(5, 5), mask_multiplier=1), expected_5
+        )

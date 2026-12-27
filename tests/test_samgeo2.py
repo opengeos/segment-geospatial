@@ -192,3 +192,38 @@ def test_init_with_missing_checkpoint_raises(tmp_path):
             device="cpu",
             checkpoint=str(tmp_path / "does_not_exist.pt"),
         )
+
+
+def test_save_masks_erosion_kernel_erodes_all_sides():
+    """SamGeo2.save_masks builds a 2D kernel from erosion_kernel tuples."""
+    import numpy as np
+
+    seg = np.zeros((9, 9), dtype=bool)
+    seg[1:8, 1:8] = True
+
+    model = _bare_model(None)
+    model.source = None
+    model.image = np.zeros((9, 9, 3), dtype=np.uint8)
+    model.masks = [{"segmentation": seg, "area": int(seg.sum())}]
+
+    model.save_masks(unique=False, erosion_kernel=None, mask_multiplier=1)
+    expected_none = np.zeros((9, 9), dtype=np.uint8)
+    expected_none[1:8, 1:8] = 1
+    np.testing.assert_array_equal(model.objects, expected_none)
+
+    model.save_masks(unique=False, erosion_kernel=(3, 3), mask_multiplier=1)
+    expected_3 = np.zeros((9, 9), dtype=np.uint8)
+    expected_3[2:7, 2:7] = 1
+    np.testing.assert_array_equal(model.objects, expected_3)
+
+    model.save_masks(unique=False, erosion_kernel=(5, 5), mask_multiplier=1)
+    expected_5 = np.zeros((9, 9), dtype=np.uint8)
+    expected_5[3:6, 3:6] = 1
+    np.testing.assert_array_equal(model.objects, expected_5)
+
+    model.save_masks(
+        unique=False,
+        erosion_kernel=np.ones((3, 3), dtype=np.uint8),
+        mask_multiplier=1,
+    )
+    np.testing.assert_array_equal(model.objects, expected_3)
