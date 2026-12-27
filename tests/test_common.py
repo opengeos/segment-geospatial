@@ -408,6 +408,12 @@ class TestCommon(unittest.TestCase):
             converted, np.array([[0, 1], [1, 1]], dtype=np.uint8)
         )
 
+        for dtype in (np.int64, np.float64):
+            sparse = np.array([[0, 1, 0], [1, 1, 1], [0, 1, 0]], dtype=dtype)
+            normalized = common.prepare_erosion_kernel(sparse)
+            self.assertEqual(normalized.dtype, np.uint8)
+            np.testing.assert_array_equal(normalized, custom)
+
         for bad in (
             (0, 3),
             (-3, 3),
@@ -417,6 +423,9 @@ class TestCommon(unittest.TestCase):
             3,
             np.ones((3,), np.uint8),
             np.ones((0, 3), np.uint8),
+            np.array([[1.0, np.nan], [1.0, 1.0]]),
+            np.array([["1", "0"], ["0", "1"]]),
+            np.ones((3, 3), dtype=np.complex64),
         ):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 common.prepare_erosion_kernel(bad)

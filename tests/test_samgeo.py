@@ -208,6 +208,29 @@ class TestSamgeoErosionKernel(unittest.TestCase):
         )
         np.testing.assert_array_equal(sam.objects, expected_3)
 
+        # Sparse non-uint8 kernel should normalize to uint8 and work with cv2.erode
+        cross = np.array([[0, 1, 0], [1, 1, 1], [0, 1, 0]], dtype=np.int64)
+        sam.save_masks(unique=False, erosion_kernel=cross, mask_multiplier=1)
+        np.testing.assert_array_equal(sam.objects, expected_3)
+
+    def test_save_masks_erosion_supports_uint32_mask_count(self):
+        """save_masks erodes cleanly when len(masks) >= 65535 selects uint32."""
+        import numpy as np
+
+        class _LargeMaskList(list):
+            def __len__(self):
+                return 70000
+
+        seg = self._make_square_mask(size=9, start=1, stop=8)
+        sam = self._make_sam(seg)
+        sam.masks = _LargeMaskList(sam.masks)
+
+        sam.save_masks(unique=False, erosion_kernel=(3, 3), mask_multiplier=1)
+        expected = np.zeros((9, 9), dtype=np.uint32)
+        expected[2:7, 2:7] = 1
+        self.assertEqual(sam.objects.dtype, np.uint32)
+        np.testing.assert_array_equal(sam.objects, expected)
+
     def test_call_erodes_all_sides_with_tuple_and_array_kernels(self):
         """SamGeo.__call__ handles default tuple, custom tuple, and ndarray kernels."""
         from unittest import mock
@@ -244,9 +267,13 @@ class TestSamgeoErosionKernel(unittest.TestCase):
 
         import numpy as np
 
+        import samgeo as samgeo_pkg
+
         fake_hq = mock.MagicMock()
         fake_hq.SamPredictor = object
         previous = sys.modules.pop("samgeo.hq_sam", None)
+        had_attr = hasattr(samgeo_pkg, "hq_sam")
+        previous_attr = getattr(samgeo_pkg, "hq_sam", None)
         try:
             with mock.patch.dict(sys.modules, {"segment_anything_hq": fake_hq}):
                 hq_sam = importlib.import_module("samgeo.hq_sam")
@@ -255,6 +282,10 @@ class TestSamgeoErosionKernel(unittest.TestCase):
                 sys.modules.pop("samgeo.hq_sam", None)
             else:
                 sys.modules["samgeo.hq_sam"] = previous
+            if had_attr:
+                samgeo_pkg.hq_sam = previous_attr
+            elif hasattr(samgeo_pkg, "hq_sam"):
+                delattr(samgeo_pkg, "hq_sam")
 
         seg = self._make_square_mask(size=9, start=1, stop=8)
         sam = hq_sam.SamGeo.__new__(hq_sam.SamGeo)

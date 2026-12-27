@@ -227,3 +227,26 @@ def test_save_masks_erosion_kernel_erodes_all_sides():
         mask_multiplier=1,
     )
     np.testing.assert_array_equal(model.objects, expected_3)
+
+
+def test_save_masks_erosion_supports_uint32_mask_count():
+    """SamGeo2.save_masks erodes cleanly when len(masks) >= 65535 selects uint32."""
+    import numpy as np
+
+    class _LargeMaskList(list):
+        def __len__(self):
+            return 70000
+
+    seg = np.zeros((9, 9), dtype=bool)
+    seg[1:8, 1:8] = True
+
+    model = _bare_model(None)
+    model.source = None
+    model.image = np.zeros((9, 9, 3), dtype=np.uint8)
+    model.masks = _LargeMaskList([{"segmentation": seg, "area": int(seg.sum())}])
+
+    model.save_masks(unique=False, erosion_kernel=(3, 3), mask_multiplier=1)
+    expected = np.zeros((9, 9), dtype=np.uint32)
+    expected[2:7, 2:7] = 1
+    assert model.objects.dtype == np.uint32
+    np.testing.assert_array_equal(model.objects, expected)

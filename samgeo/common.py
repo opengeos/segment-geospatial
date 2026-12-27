@@ -1314,9 +1314,22 @@ def prepare_erosion_kernel(erosion_kernel):
                 "erosion_kernel array must be a non-empty 2D array, "
                 f"got shape {erosion_kernel.shape}."
             )
-        if erosion_kernel.dtype == np.bool_:
-            return erosion_kernel.astype(np.uint8)
-        return erosion_kernel
+        if erosion_kernel.dtype == np.uint8:
+            return erosion_kernel
+        if np.issubdtype(erosion_kernel.dtype, np.bool_) or np.issubdtype(
+            erosion_kernel.dtype, np.integer
+        ):
+            return (erosion_kernel != 0).astype(np.uint8)
+        if np.issubdtype(erosion_kernel.dtype, np.floating):
+            if not np.all(np.isfinite(erosion_kernel)):
+                raise ValueError(
+                    "erosion_kernel floating-point array must contain only finite values."
+                )
+            return (erosion_kernel != 0).astype(np.uint8)
+        raise ValueError(
+            "erosion_kernel array must have a boolean, integer, or finite "
+            f"floating-point dtype, got {erosion_kernel.dtype}."
+        )
     if (
         isinstance(erosion_kernel, (tuple, list))
         and len(erosion_kernel) == 2
