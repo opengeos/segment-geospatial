@@ -383,3 +383,49 @@ class TestCommon(unittest.TestCase):
                         common.bbox_to_xy(image, bounds, "EPSG:32633"),
                         [0, 0, width, height],
                     )
+
+    def test_prepare_erosion_kernel(self):
+        """prepare_erosion_kernel normalizes shapes and arrays and rejects invalid inputs."""
+        self.assertIsNone(common.prepare_erosion_kernel(None))
+
+        k3 = common.prepare_erosion_kernel((3, 3))
+        self.assertEqual(k3.shape, (3, 3))
+        self.assertEqual(k3.dtype, np.uint8)
+        np.testing.assert_array_equal(k3, np.ones((3, 3), np.uint8))
+
+        k5 = common.prepare_erosion_kernel([5, 3])
+        self.assertEqual(k5.shape, (5, 3))
+        self.assertEqual(k5.dtype, np.uint8)
+        np.testing.assert_array_equal(k5, np.ones((5, 3), np.uint8))
+
+        custom = np.array([[0, 1, 0], [1, 1, 1], [0, 1, 0]], dtype=np.uint8)
+        self.assertIs(common.prepare_erosion_kernel(custom), custom)
+
+        bool_kernel = np.array([[False, True], [True, True]], dtype=bool)
+        converted = common.prepare_erosion_kernel(bool_kernel)
+        self.assertEqual(converted.dtype, np.uint8)
+        np.testing.assert_array_equal(
+            converted, np.array([[0, 1], [1, 1]], dtype=np.uint8)
+        )
+
+        for dtype in (np.int64, np.float64):
+            sparse = np.array([[0, 1, 0], [1, 1, 1], [0, 1, 0]], dtype=dtype)
+            normalized = common.prepare_erosion_kernel(sparse)
+            self.assertEqual(normalized.dtype, np.uint8)
+            np.testing.assert_array_equal(normalized, custom)
+
+        for bad in (
+            (0, 3),
+            (-3, 3),
+            (3,),
+            (3, 3, 3),
+            (True, True),
+            3,
+            np.ones((3,), np.uint8),
+            np.ones((0, 3), np.uint8),
+            np.array([[1.0, np.nan], [1.0, 1.0]]),
+            np.array([["1", "0"], ["0", "1"]]),
+            np.ones((3, 3), dtype=np.complex64),
+        ):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                common.prepare_erosion_kernel(bad)

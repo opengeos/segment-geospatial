@@ -1294,6 +1294,57 @@ def write_block(dst, raster, y, x, height, width, bounds=None):
     dst.write(raster, 1, window=((y, y + height), (x, x + width)))
 
 
+def prepare_erosion_kernel(erosion_kernel):
+    """Convert an erosion kernel specification to a 2D structuring element.
+
+    Args:
+        erosion_kernel (tuple, list, np.ndarray, or None): Either a 2-tuple of
+            positive integers ``(height, width)`` such as ``(3, 3)``, an
+            existing 2D numpy structuring element, or ``None``.
+
+    Returns:
+        np.ndarray or None: A 2D structuring element suitable for
+            ``cv2.erode``, or ``None`` if ``erosion_kernel`` is ``None``.
+    """
+    if erosion_kernel is None:
+        return None
+    if isinstance(erosion_kernel, np.ndarray):
+        if erosion_kernel.ndim != 2 or 0 in erosion_kernel.shape:
+            raise ValueError(
+                "erosion_kernel array must be a non-empty 2D array, "
+                f"got shape {erosion_kernel.shape}."
+            )
+        if erosion_kernel.dtype == np.uint8:
+            return erosion_kernel
+        if np.issubdtype(erosion_kernel.dtype, np.bool_) or np.issubdtype(
+            erosion_kernel.dtype, np.integer
+        ):
+            return (erosion_kernel != 0).astype(np.uint8)
+        if np.issubdtype(erosion_kernel.dtype, np.floating):
+            if not np.all(np.isfinite(erosion_kernel)):
+                raise ValueError(
+                    "erosion_kernel floating-point array must contain only finite values."
+                )
+            return (erosion_kernel != 0).astype(np.uint8)
+        raise ValueError(
+            "erosion_kernel array must have a boolean, integer, or finite "
+            f"floating-point dtype, got {erosion_kernel.dtype}."
+        )
+    if (
+        isinstance(erosion_kernel, (tuple, list))
+        and len(erosion_kernel) == 2
+        and all(
+            isinstance(v, (int, np.integer)) and not isinstance(v, bool) and v > 0
+            for v in erosion_kernel
+        )
+    ):
+        return np.ones(tuple(int(v) for v in erosion_kernel), np.uint8)
+    raise ValueError(
+        "erosion_kernel must be None, a (height, width) tuple of positive "
+        f"integers, or a 2D numpy array, got {erosion_kernel!r}."
+    )
+
+
 def tiff_to_tiff(
     src_fp,
     dst_fp,
@@ -1330,8 +1381,7 @@ def tiff_to_tiff(
         profile["count"] = 1
         profile["dtype"] = "uint8"
 
-        if erosion_kernel is not None:
-            erosion_kernel = np.ones(erosion_kernel, np.uint8)
+        erosion_kernel = prepare_erosion_kernel(erosion_kernel)
 
         with rasterio.open(dst_fp, "w", **profile) as dst:
             for b in tqdm(sample_grid):

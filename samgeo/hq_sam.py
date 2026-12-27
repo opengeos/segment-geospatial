@@ -36,6 +36,7 @@ from samgeo.common import (
     get_pixel_coords,
     get_profile,
     image_to_image,
+    prepare_erosion_kernel,
     prepare_image_for_sam,
     raster_to_geojson,
     raster_to_gpkg,
@@ -175,13 +176,15 @@ class SamGeo:
             resulting_mask = np.ones((h, w), dtype=np.uint8)
         resulting_borders = np.zeros((h, w), dtype=np.uint8)
 
+        kernel = prepare_erosion_kernel(erosion_kernel)
+
         for m in masks:
             mask = (m["segmentation"] > 0).astype(np.uint8)
             resulting_mask += mask
 
             # Apply erosion to the mask
-            if erosion_kernel is not None:
-                mask_erode = cv2.erode(mask, erosion_kernel, iterations=1)
+            if kernel is not None:
+                mask_erode = cv2.erode(mask, kernel, iterations=1)
                 mask_erode = (mask_erode > 0).astype(np.uint8)
                 edge_mask = mask - mask_erode
                 resulting_borders += edge_mask
@@ -328,13 +331,17 @@ class SamGeo:
                 resulting_mask = np.ones((h, w), dtype=dtype)
             resulting_borders = np.zeros((h, w), dtype=dtype)
 
+            kernel = prepare_erosion_kernel(erosion_kernel)
+
             for m in masks:
                 mask = (m["segmentation"] > 0).astype(dtype)
                 resulting_mask += mask
 
                 # Apply erosion to the mask
-                if erosion_kernel is not None:
-                    mask_erode = cv2.erode(mask, erosion_kernel, iterations=1)
+                if kernel is not None:
+                    mask_erode = cv2.erode(
+                        mask.astype(np.uint8, copy=False), kernel, iterations=1
+                    )
                     mask_erode = (mask_erode > 0).astype(dtype)
                     edge_mask = mask - mask_erode
                     resulting_borders += edge_mask
