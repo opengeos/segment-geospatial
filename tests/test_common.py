@@ -429,3 +429,30 @@ class TestCommon(unittest.TestCase):
         ):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 common.prepare_erosion_kernel(bad)
+
+    def test_coords_to_xy_3d_drops_out_of_bounds_points(self):
+        """A 3D input with a point outside the image should not raise."""
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "raster.tif")
+            with rasterio.open(
+                path,
+                "w",
+                driver="GTiff",
+                width=10,
+                height=10,
+                count=1,
+                dtype="uint8",
+                crs="EPSG:4326",
+                transform=from_origin(0, 10, 1, 1),
+            ) as dst:
+                dst.write(np.zeros((10, 10), dtype="uint8"), 1)
+
+            coords = np.array([[[2.5, 7.5]], [[50.0, 50.0]], [[4.5, 5.5]]])
+            points = common.coords_to_xy(path, coords)
+            np.testing.assert_array_equal(points, [[[2, 2]], [[4, 4]]])
+
+            all_points, out_of_bounds = common.coords_to_xy(
+                path, coords, return_out_of_bounds=True
+            )
+            self.assertEqual(all_points.shape, (3, 1, 2))
+            self.assertEqual(out_of_bounds, [1])

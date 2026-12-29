@@ -866,16 +866,16 @@ def coords_to_xy(
     # Convert the output back to the original shape if input was 3D
     output = np.array(output)
     all_coords = np.array(all_coords)
-    if input_is_3d:
-        if len(output) > 0:
-            output = output.reshape(original_shape)
-        if len(all_coords) > 0:
-            all_coords = all_coords.reshape(original_shape)
+    if input_is_3d and len(all_coords) > 0:
+        all_coords = all_coords.reshape(original_shape)
+        # Keep a group of points only if all of them are inside the image
+        inside = ~np.isin(np.arange(len(coords)), out_of_bounds)
+        output = all_coords[inside.reshape(original_shape[:-1]).all(axis=1)]
 
     # Handle cases where no valid pixel coordinates are found
     if len(output) == 0:
         print("No valid pixel coordinates found.")
-    elif len(output) < len(coords):
+    elif len(out_of_bounds) > 0:
         print("Some coordinates are out of the image boundary.")
 
     if return_out_of_bounds:
