@@ -887,21 +887,39 @@ class SamGeo2:
 
             points = gdf.geometry.apply(lambda geom: [geom.x, geom.y])
             coordinates_array = np.array([[point] for point in points])
-            points = common.coords_to_xy(self.source, coordinates_array, point_crs)
-            num_points = points.shape[0]
+            points, out_of_bounds = common.coords_to_xy(
+                self.source, coordinates_array, point_crs, return_out_of_bounds=True
+            )
+            # Drop out-of-bounds points together with their labels
+            keep = [i for i in range(len(points)) if i not in out_of_bounds]
+            points = points[keep]
+            num_points = len(keep)
             if point_labels_batch is None:
                 labels = np.array([[1] for i in range(num_points)])
+            elif out_of_bounds:
+                labels = np.asarray(point_labels_batch)[keep]
             else:
                 labels = point_labels_batch
 
         elif isinstance(point_coords_batch, list):
             if point_crs is not None:
-                point_coords_batch_crs = common.coords_to_xy(
-                    self.source, point_coords_batch, point_crs
+                point_coords_batch_crs, out_of_bounds = common.coords_to_xy(
+                    self.source,
+                    point_coords_batch,
+                    point_crs,
+                    return_out_of_bounds=True,
                 )
+                keep = [
+                    i
+                    for i in range(len(point_coords_batch))
+                    if i not in out_of_bounds
+                ]
+                point_coords_batch_crs = point_coords_batch_crs[keep]
+                if point_labels_batch is not None and out_of_bounds:
+                    point_labels_batch = [point_labels_batch[i] for i in keep]
             else:
                 point_coords_batch_crs = point_coords_batch
-            num_points = len(point_coords_batch)
+            num_points = len(point_coords_batch_crs)
 
             points = []
             points.append([[point] for point in point_coords_batch_crs])

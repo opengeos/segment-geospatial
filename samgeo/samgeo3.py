@@ -3859,13 +3859,13 @@ class SamGeo3:
             points, out_of_bounds = common.coords_to_xy(
                 self.source, coordinates_array, gdf.crs, return_out_of_bounds=True
             )
-            num_points = points.shape[0]
-
-            # Filter labels to match filtered coordinates
+            # Drop out-of-bounds points together with their labels
+            valid_indices = [
+                i for i in range(len(points_list)) if i not in out_of_bounds
+            ]
+            points = points[valid_indices]
+            num_points = len(valid_indices)
             if point_labels_batch is not None and len(out_of_bounds) > 0:
-                valid_indices = [
-                    i for i in range(len(points_list)) if i not in out_of_bounds
-                ]
                 point_labels_batch = [point_labels_batch[i] for i in valid_indices]
 
             if point_labels_batch is None:
@@ -3883,14 +3883,14 @@ class SamGeo3:
                     point_crs,
                     return_out_of_bounds=True,
                 )
-                # Filter labels to match filtered coordinates
+                # Drop out-of-bounds points together with their labels
+                valid_indices = [
+                    i
+                    for i in range(len(point_coords_batch))
+                    if i not in out_of_bounds
+                ]
+                point_coords_xy = point_coords_xy[valid_indices]
                 if point_labels_batch is not None:
-                    # Create a mask for valid (in-bounds) indices
-                    valid_indices = [
-                        i
-                        for i in range(len(point_coords_batch))
-                        if i not in out_of_bounds
-                    ]
                     point_labels_batch = [point_labels_batch[i] for i in valid_indices]
             else:
                 point_coords_xy = np.array(point_coords_batch)
