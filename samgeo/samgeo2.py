@@ -916,7 +916,12 @@ class SamGeo2:
                 ]
                 point_coords_batch_crs = point_coords_batch_crs[keep]
                 if point_labels_batch is not None and out_of_bounds:
-                    point_labels_batch = [point_labels_batch[i] for i in keep]
+                    # Indexing an array keeps its (N, 1) shape
+                    point_labels_batch = (
+                        [point_labels_batch[i] for i in keep]
+                        if isinstance(point_labels_batch, list)
+                        else np.asarray(point_labels_batch)[keep]
+                    )
             else:
                 point_coords_batch_crs = point_coords_batch
             num_points = len(point_coords_batch_crs)

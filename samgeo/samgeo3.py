@@ -3866,12 +3866,18 @@ class SamGeo3:
             points = points[valid_indices]
             num_points = len(valid_indices)
             if point_labels_batch is not None and len(out_of_bounds) > 0:
-                point_labels_batch = [point_labels_batch[i] for i in valid_indices]
+                # Indexing an array keeps its (N, 1) shape
+                point_labels_batch = (
+                    [point_labels_batch[i] for i in valid_indices]
+                    if isinstance(point_labels_batch, list)
+                    else np.asarray(point_labels_batch)[valid_indices]
+                )
 
             if point_labels_batch is None:
                 labels = np.array([[1] for _ in range(num_points)])
             else:
-                labels = np.array([[label] for label in point_labels_batch])
+                # One label per point, for a flat list or an (N, 1) array
+                labels = np.asarray(point_labels_batch).reshape(-1, 1)
 
         elif isinstance(point_coords_batch, list):
             if point_crs is not None:
@@ -3891,7 +3897,12 @@ class SamGeo3:
                 ]
                 point_coords_xy = point_coords_xy[valid_indices]
                 if point_labels_batch is not None:
-                    point_labels_batch = [point_labels_batch[i] for i in valid_indices]
+                    # Indexing an array keeps its (N, 1) shape
+                    point_labels_batch = (
+                        [point_labels_batch[i] for i in valid_indices]
+                        if isinstance(point_labels_batch, list)
+                        else np.asarray(point_labels_batch)[valid_indices]
+                    )
             else:
                 point_coords_xy = np.array(point_coords_batch)
 

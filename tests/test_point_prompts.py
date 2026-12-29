@@ -52,8 +52,19 @@ def _record(seen, points, labels):
     raise _Seen
 
 
+def _check(seen, labels):
+    np.testing.assert_array_equal(seen["points"], [[[2, 2]], [[4, 4]]])
+    assert seen["labels"].ravel().tolist() == [1, 0]
+    if isinstance(labels, np.ndarray):
+        assert seen["labels"].shape == (2, 1)
+
+
+LABELS = [[1, 1, 0], np.array([[1], [1], [0]])]
+
+
+@pytest.mark.parametrize("labels", LABELS, ids=["list", "array"])
 @pytest.mark.parametrize("kind", ["list", "geodataframe"])
-def test_samgeo2_drops_labels_with_points(raster, kind):
+def test_samgeo2_drops_labels_with_points(raster, kind, labels):
     seen = {}
 
     class Predictor:
@@ -68,15 +79,15 @@ def test_samgeo2_drops_labels_with_points(raster, kind):
 
     with pytest.raises(_Seen):
         model.predict_by_points(
-            _inputs(kind), point_labels_batch=[1, 1, 0], point_crs="EPSG:4326"
+            _inputs(kind), point_labels_batch=labels, point_crs="EPSG:4326"
         )
 
-    assert len(seen["points"]) == 2
-    assert seen["labels"].ravel().tolist() == [1, 0]
+    _check(seen, labels)
 
 
+@pytest.mark.parametrize("labels", LABELS, ids=["list", "array"])
 @pytest.mark.parametrize("kind", ["list", "geodataframe"])
-def test_samgeo3_drops_labels_with_points(monkeypatch, raster, kind):
+def test_samgeo3_drops_labels_with_points(monkeypatch, raster, kind, labels):
     module = _load_samgeo3(monkeypatch)
     module.common.coords_to_xy = common.coords_to_xy
     seen = {}
@@ -97,8 +108,7 @@ def test_samgeo3_drops_labels_with_points(monkeypatch, raster, kind):
 
     with pytest.raises(_Seen):
         model.generate_masks_by_points_patch(
-            _inputs(kind), point_labels_batch=[1, 1, 0], point_crs="EPSG:4326"
+            _inputs(kind), point_labels_batch=labels, point_crs="EPSG:4326"
         )
 
-    assert len(seen["points"]) == 2
-    assert seen["labels"].ravel().tolist() == [1, 0]
+    _check(seen, labels)
