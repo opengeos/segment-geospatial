@@ -687,6 +687,37 @@ def get_profile(src_fp):
         return src.profile
 
 
+def get_mask_profile(src, dtype="uint8"):
+    """Get the rasterio profile for writing a single-band mask of an open raster.
+
+    Size, CRS and transform come from the source image. Its compression and nodata
+    value are not copied, because they may not fit a mask. JPEG is lossy and usually
+    stored as YCbCr, which needs three bands, and NaN or -9999 is outside the range
+    of an unsigned integer band.
+
+    Args:
+        src (rasterio.DatasetReader): The open source image.
+        dtype (str, optional): The data type of the mask. Defaults to "uint8".
+
+    Returns:
+        dict: The keyword arguments for rasterio.open(output, "w", ...).
+    """
+    return {
+        # PNG is lossless, so a PNG image keeps its format
+        "driver": "PNG" if src.driver == "PNG" else "GTiff",
+        "height": src.height,
+        "width": src.width,
+        "count": 1,
+        "dtype": dtype,
+        "crs": src.crs,
+        "transform": src.transform,
+        "compress": "deflate",
+        "tiled": True,
+        # 0 is the background of the mask, other values may be objects
+        "nodata": 0 if src.nodata == 0 else None,
+    }
+
+
 def get_crs(src_fp):
     with rasterio.open(src_fp) as src:
         return src.crs
@@ -1377,13 +1408,10 @@ def tiff_to_tiff(
         sample_grid = calculate_sample_grid(
             raster_h=rh, raster_w=rw, sample_h=sh, sample_w=sw, bound=bound
         )
-        # set 1 channel uint8 output
-        profile["count"] = 1
-        profile["dtype"] = "uint8"
-
         erosion_kernel = prepare_erosion_kernel(erosion_kernel)
 
-        with rasterio.open(dst_fp, "w", **profile) as dst:
+        # set 1 channel uint8 output
+        with rasterio.open(dst_fp, "w", **get_mask_profile(src)) as dst:
             for b in tqdm(sample_grid):
                 # Read each tile from the source
                 r = read_block(src, **b)

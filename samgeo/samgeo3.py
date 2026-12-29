@@ -1437,7 +1437,7 @@ class SamGeo3:
         with rasterio.open(source) as src:
             img_height = src.height
             img_width = src.width
-            profile = src.profile.copy()
+            profile = common.get_mask_profile(src, dtype=dtype)
 
         if verbose:
             print(f"Processing image: {img_width} x {img_height} pixels")
@@ -1645,15 +1645,6 @@ class SamGeo3:
             except ImportError:
                 # If torch is not installed, skip CUDA cache clearing
                 pass
-        # Update output profile
-        profile.update(
-            {
-                "count": 1,
-                "dtype": dtype,
-                "compress": "deflate",
-            }
-        )
-
         # Save the output
         with rasterio.open(output, "w", **profile) as dst:
             dst.write(output_mask, 1)
