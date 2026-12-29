@@ -111,3 +111,22 @@ def test_samgeo3_drops_labels_with_points(monkeypatch, raster, kind, labels):
         )
 
     _check(seen, labels)
+
+
+def test_samgeo2_selects_mask_when_one_point_remains(raster):
+    """With one point left, the model returns (C, H, W) with no batch axis."""
+
+    class Predictor:
+        def predict_batch(self, **kwargs):
+            masks = np.stack([np.full((10, 10), i) for i in range(3)])
+            return [masks], [np.zeros(3)], [masks]
+
+    sam = samgeo2.SamGeo2.__new__(samgeo2.SamGeo2)
+    sam.source, sam.predictor = raster, Predictor()
+    sam.image_batch, sam._autocast_dtype = [None], None
+
+    sam.predict_by_points(
+        [[2, 2], [50, 50]], point_crs="EPSG:4326", multimask_output=True, index=1
+    )
+
+    assert [m["area"] for m in sam.masks] == [100]

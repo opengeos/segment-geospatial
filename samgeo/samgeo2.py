@@ -969,11 +969,11 @@ class SamGeo2:
         scores = scores_batch[0]
         logits = logits_batch[0]
 
+        if masks.ndim == 3:
+            masks = masks[None]  # a single point prompt has no batch axis
         if multimask_output and (index is not None):
-            masks = masks[:, index, :, :]
-
-        if masks.ndim > 3:
-            masks = masks.squeeze()
+            masks = masks[:, [index]]
+        masks = masks.reshape(-1, *masks.shape[-2:])
 
         output_masks = []
         sums = np.sum(masks, axis=(1, 2))
