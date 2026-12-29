@@ -896,10 +896,12 @@ class SamGeo2:
             num_points = len(keep)
             if point_labels_batch is None:
                 labels = np.array([[1] for i in range(num_points)])
-            elif out_of_bounds:
-                labels = np.asarray(point_labels_batch)[keep]
             else:
-                labels = point_labels_batch
+                labels = np.asarray(point_labels_batch)
+                if out_of_bounds:
+                    labels = labels[keep]
+                if labels.ndim == 1:
+                    labels = labels[:, None]  # SAM2 expects (N, 1) for (N, 1, 2) points
 
         elif isinstance(point_coords_batch, list):
             if point_crs is not None:
@@ -940,6 +942,8 @@ class SamGeo2:
 
             points = np.array(points[0])
             labels = np.array(labels)
+            if labels.ndim == 1:
+                labels = labels[:, None]
 
         elif isinstance(point_coords_batch, np.ndarray):
             points = point_coords_batch

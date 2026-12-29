@@ -55,14 +55,13 @@ def _record(seen, points, labels):
 def _check(seen, labels):
     np.testing.assert_array_equal(seen["points"], [[[2, 2]], [[4, 4]]])
     assert seen["labels"].ravel().tolist() == [1, 0]
-    if isinstance(labels, np.ndarray):
-        assert seen["labels"].shape == (2, 1)
+    assert seen["labels"].shape == (2, 1)
 
 
-LABELS = [[1, 1, 0], np.array([[1], [1], [0]])]
+LABELS = [[1, 1, 0], np.array([1, 1, 0]), np.array([[1], [1], [0]])]
 
 
-@pytest.mark.parametrize("labels", LABELS, ids=["list", "array"])
+@pytest.mark.parametrize("labels", LABELS, ids=["list", "flat", "column"])
 @pytest.mark.parametrize("kind", ["list", "geodataframe"])
 def test_samgeo2_drops_labels_with_points(raster, kind, labels):
     seen = {}
@@ -85,7 +84,7 @@ def test_samgeo2_drops_labels_with_points(raster, kind, labels):
     _check(seen, labels)
 
 
-@pytest.mark.parametrize("labels", LABELS, ids=["list", "array"])
+@pytest.mark.parametrize("labels", LABELS, ids=["list", "flat", "column"])
 @pytest.mark.parametrize("kind", ["list", "geodataframe"])
 def test_samgeo3_drops_labels_with_points(monkeypatch, raster, kind, labels):
     module = _load_samgeo3(monkeypatch)

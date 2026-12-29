@@ -3915,7 +3915,9 @@ class SamGeo3:
             elif isinstance(point_labels_batch, list):
                 labels = np.array([[label] for label in point_labels_batch])
             else:
-                labels = point_labels_batch
+                labels = np.asarray(point_labels_batch)
+                if labels.ndim == 1:
+                    labels = labels[:, None]  # (N, 1), like the points
 
         elif isinstance(point_coords_batch, np.ndarray):
             points = point_coords_batch
