@@ -891,7 +891,8 @@ class SamGeo2:
                 self.source, coordinates_array, point_crs, return_out_of_bounds=True
             )
             # Drop out-of-bounds points together with their labels
-            keep = [i for i in range(len(points)) if i not in out_of_bounds]
+            dropped = set(out_of_bounds)
+            keep = [i for i in range(len(points)) if i not in dropped]
             points = points[keep]
             num_points = len(keep)
             if point_labels_batch is None:
@@ -911,10 +912,11 @@ class SamGeo2:
                     point_crs,
                     return_out_of_bounds=True,
                 )
+                dropped = set(out_of_bounds)
                 keep = [
                     i
                     for i in range(len(point_coords_batch))
-                    if i not in out_of_bounds
+                    if i not in dropped
                 ]
                 point_coords_batch_crs = point_coords_batch_crs[keep]
                 if point_labels_batch is not None and out_of_bounds:
