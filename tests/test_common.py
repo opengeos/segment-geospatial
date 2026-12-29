@@ -429,3 +429,83 @@ class TestCommon(unittest.TestCase):
         ):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 common.prepare_erosion_kernel(bad)
+
+    def _write_image(self, path, data, **profile):
+        with rasterio.open(
+            path,
+            "w",
+            driver="GTiff",
+            height=data.shape[1],
+            width=data.shape[2],
+            count=data.shape[0],
+            dtype=data.dtype,
+            crs="EPSG:32633",
+            transform=from_origin(500000, 4000000, 0.5, 0.5),
+            **profile,
+        ) as dst:
+            dst.write(data)
+
+    def test_tiff_to_tiff_mask_profile(self):
+        """The mask is lossless whatever the format of the source image is.
+
+        Regression: the mask was written with the profile of the source image.
+        YCbCr JPEG images and nodata values outside uint8 raised an error, and
+        other JPEG images gave a mask with compression noise.
+        """
+        gradient = np.tile(np.linspace(0, 255, 300, dtype=np.uint8), (3, 200, 1))
+        jpeg = {"compress": "jpeg", "tiled": True}
+        cases = {
+            "jpeg ycbcr": (gradient, {**jpeg, "photometric": "ycbcr"}),
+            "jpeg rgb": (gradient, jpeg),
+            "nodata -9999": (gradient.astype(np.int16), {"nodata": -9999}),
+            "nodata nan": (gradient.astype(np.float32), {"nodata": np.nan}),
+            "nodata 0": (gradient, {"nodata": 0}),
+        }
+
+        def segment(image, mask_multiplier, **kwargs):
+            return (image[..., 0] > 127).astype(np.uint8) * mask_multiplier
+
+        for name, (data, profile) in cases.items():
+            with self.subTest(name), tempfile.TemporaryDirectory() as tmpdir:
+                image = os.path.join(tmpdir, "image.tif")
+                mask = os.path.join(tmpdir, "mask.tif")
+                self._write_image(image, data, **profile)
+                common.tiff_to_tiff(
+                    image, mask, segment, sample_size=(128, 128), bound=32
+                )
+
+                with rasterio.open(image) as src, rasterio.open(mask) as dst:
+                    self.assertEqual(dst.count, 1)
+                    self.assertEqual(dst.dtypes, ("uint8",))
+                    self.assertEqual(dst.crs, src.crs)
+                    self.assertEqual(dst.transform, src.transform)
+                    self.assertEqual(dst.nodata, 0 if src.nodata == 0 else None)
+                    result = dst.read(1)
+                    if data.dtype == np.uint8:
+                        expected = np.where(src.read(1) > 127, 255, 0)
+                        np.testing.assert_array_equal(result, expected)
+                self.assertEqual(np.unique(result).tolist(), [0, 255])
+
+    def test_generate_masks_tiled_jpeg_source(self):
+        """SamGeo3 can save the mask of a YCbCr JPEG image."""
+        from samgeo.samgeo3 import SamGeo3
+
+        model = SamGeo3.__new__(SamGeo3)
+        model.backend = "transformers"
+
+        def generate_masks(prompt, **kwargs):
+            model.masks = [np.ones((model.image_height, model.image_width))]
+
+        model.generate_masks = generate_masks
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            image = os.path.join(tmpdir, "image.tif")
+            mask = os.path.join(tmpdir, "mask.tif")
+            data = np.full((3, 64, 96), 100, dtype=np.uint8)
+            self._write_image(image, data, compress="jpeg", photometric="ycbcr")
+            model.generate_masks_tiled(
+                image, "tree", mask, tile_size=128, overlap=0, verbose=False
+            )
+            with rasterio.open(mask) as dst:
+                self.assertEqual(dst.dtypes, ("uint32",))
+                np.testing.assert_array_equal(dst.read(1), np.ones((64, 96)))
