@@ -3859,19 +3859,25 @@ class SamGeo3:
             points, out_of_bounds = common.coords_to_xy(
                 self.source, coordinates_array, gdf.crs, return_out_of_bounds=True
             )
-            num_points = points.shape[0]
-
-            # Filter labels to match filtered coordinates
+            # Drop out-of-bounds points together with their labels
+            valid_indices = [
+                i for i in range(len(points_list)) if i not in out_of_bounds
+            ]
+            points = points[valid_indices]
+            num_points = len(valid_indices)
             if point_labels_batch is not None and len(out_of_bounds) > 0:
-                valid_indices = [
-                    i for i in range(len(points_list)) if i not in out_of_bounds
-                ]
-                point_labels_batch = [point_labels_batch[i] for i in valid_indices]
+                # Indexing an array keeps its (N, 1) shape
+                point_labels_batch = (
+                    [point_labels_batch[i] for i in valid_indices]
+                    if isinstance(point_labels_batch, list)
+                    else np.asarray(point_labels_batch)[valid_indices]
+                )
 
             if point_labels_batch is None:
                 labels = np.array([[1] for _ in range(num_points)])
             else:
-                labels = np.array([[label] for label in point_labels_batch])
+                # One label per point, for a flat list or an (N, 1) array
+                labels = np.asarray(point_labels_batch).reshape(-1, 1)
 
         elif isinstance(point_coords_batch, list):
             if point_crs is not None:
@@ -3883,15 +3889,20 @@ class SamGeo3:
                     point_crs,
                     return_out_of_bounds=True,
                 )
-                # Filter labels to match filtered coordinates
+                # Drop out-of-bounds points together with their labels
+                valid_indices = [
+                    i
+                    for i in range(len(point_coords_batch))
+                    if i not in out_of_bounds
+                ]
+                point_coords_xy = point_coords_xy[valid_indices]
                 if point_labels_batch is not None:
-                    # Create a mask for valid (in-bounds) indices
-                    valid_indices = [
-                        i
-                        for i in range(len(point_coords_batch))
-                        if i not in out_of_bounds
-                    ]
-                    point_labels_batch = [point_labels_batch[i] for i in valid_indices]
+                    # Indexing an array keeps its (N, 1) shape
+                    point_labels_batch = (
+                        [point_labels_batch[i] for i in valid_indices]
+                        if isinstance(point_labels_batch, list)
+                        else np.asarray(point_labels_batch)[valid_indices]
+                    )
             else:
                 point_coords_xy = np.array(point_coords_batch)
 
@@ -3904,7 +3915,9 @@ class SamGeo3:
             elif isinstance(point_labels_batch, list):
                 labels = np.array([[label] for label in point_labels_batch])
             else:
-                labels = point_labels_batch
+                labels = np.asarray(point_labels_batch)
+                if labels.ndim == 1:
+                    labels = labels[:, None]  # (N, 1), like the points
 
         elif isinstance(point_coords_batch, np.ndarray):
             points = point_coords_batch

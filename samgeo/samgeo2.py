@@ -887,21 +887,48 @@ class SamGeo2:
 
             points = gdf.geometry.apply(lambda geom: [geom.x, geom.y])
             coordinates_array = np.array([[point] for point in points])
-            points = common.coords_to_xy(self.source, coordinates_array, point_crs)
-            num_points = points.shape[0]
+            points, out_of_bounds = common.coords_to_xy(
+                self.source, coordinates_array, point_crs, return_out_of_bounds=True
+            )
+            # Drop out-of-bounds points together with their labels
+            dropped = set(out_of_bounds)
+            keep = [i for i in range(len(points)) if i not in dropped]
+            points = points[keep]
+            num_points = len(keep)
             if point_labels_batch is None:
                 labels = np.array([[1] for i in range(num_points)])
             else:
-                labels = point_labels_batch
+                labels = np.asarray(point_labels_batch)
+                if out_of_bounds:
+                    labels = labels[keep]
+                if labels.ndim == 1:
+                    labels = labels[:, None]  # SAM2 expects (N, 1) for (N, 1, 2) points
 
         elif isinstance(point_coords_batch, list):
             if point_crs is not None:
-                point_coords_batch_crs = common.coords_to_xy(
-                    self.source, point_coords_batch, point_crs
+                point_coords_batch_crs, out_of_bounds = common.coords_to_xy(
+                    self.source,
+                    point_coords_batch,
+                    point_crs,
+                    return_out_of_bounds=True,
                 )
+                dropped = set(out_of_bounds)
+                keep = [
+                    i
+                    for i in range(len(point_coords_batch))
+                    if i not in dropped
+                ]
+                point_coords_batch_crs = point_coords_batch_crs[keep]
+                if point_labels_batch is not None and out_of_bounds:
+                    # Indexing an array keeps its (N, 1) shape
+                    point_labels_batch = (
+                        [point_labels_batch[i] for i in keep]
+                        if isinstance(point_labels_batch, list)
+                        else np.asarray(point_labels_batch)[keep]
+                    )
             else:
                 point_coords_batch_crs = point_coords_batch
-            num_points = len(point_coords_batch)
+            num_points = len(point_coords_batch_crs)
 
             points = []
             points.append([[point] for point in point_coords_batch_crs])
@@ -917,6 +944,8 @@ class SamGeo2:
 
             points = np.array(points[0])
             labels = np.array(labels)
+            if labels.ndim == 1:
+                labels = labels[:, None]
 
         elif isinstance(point_coords_batch, np.ndarray):
             points = point_coords_batch
@@ -940,11 +969,11 @@ class SamGeo2:
         scores = scores_batch[0]
         logits = logits_batch[0]
 
+        if masks.ndim == 3:
+            masks = masks[None]  # a single point prompt has no batch axis
         if multimask_output and (index is not None):
-            masks = masks[:, index, :, :]
-
-        if masks.ndim > 3:
-            masks = masks.squeeze()
+            masks = masks[:, [index]]
+        masks = masks.reshape(-1, *masks.shape[-2:])
 
         output_masks = []
         sums = np.sum(masks, axis=(1, 2))
