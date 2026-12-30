@@ -628,3 +628,112 @@ def test_all_positive_boxes_transformers_omits_labels(samgeo3):
     model.generate_masks_by_boxes([[10, 10, 30, 20]], prompt="building")
 
     assert "input_boxes_labels" not in model.processor.call_args.kwargs
+
+
+@pytest.mark.parametrize(
+    "img_width, tile_size, overlap",
+    [
+        (1200, 1024, 128),
+        (1200, 1024, 0),
+        (1025, 1024, 128),
+        (2000, 1024, 129),
+    ],
+)
+def test_merge_tile_mask_preserves_previous_tile_core_on_shifted_edges(
+    samgeo3, img_width, tile_size, overlap
+):
+    """Shifted right-edge tiles must not overwrite the previous tile's core."""
+    import numpy as np
+
+    model = samgeo3.SamGeo3.__new__(samgeo3.SamGeo3)
+    step = tile_size - overlap
+    n_tiles_x = max(1, (img_width - overlap + step - 1) // step)
+    output = np.zeros((16, img_width), dtype=np.uint16)
+
+    for tile_x in range(n_tiles_x):
+        x_start = tile_x * step
+        x_end = min(x_start + tile_size, img_width)
+        if x_end - x_start < tile_size and x_start > 0:
+            x_start = max(0, x_end - tile_size)
+        tile_mask = np.zeros((16, x_end - x_start), dtype=np.uint16)
+        if tile_x < n_tiles_x - 1:
+            tile_mask[:, :] = tile_x + 1
+        else:
+            # Edge tile only detects an object on the far-right strip;
+            # zeros in its left overlap must not erase the previous tile's core.
+            tile_mask[:, -10:] = tile_x + 1
+        model._merge_tile_mask(
+            output, tile_mask, x_start, 0, x_end, 16, overlap, tile_x, 0, n_tiles_x, 1
+        )
+
+    prev_core_end = (n_tiles_x - 2) * step + tile_size - overlap // 2
+    assert np.all(output[:, :prev_core_end] > 0)
+    assert np.all(output[:, -10:] == n_tiles_x)
+
+
+@pytest.mark.parametrize(
+    "img_h, img_w, tile_size, overlap",
+    [
+        (1200, 1200, 1024, 128),
+        (1200, 1200, 1024, 0),
+        (2000, 1200, 1024, 129),
+    ],
+)
+def test_merge_tile_mask_2d_shifted_grid_has_no_core_overwrites_or_gaps(
+    samgeo3, img_h, img_w, tile_size, overlap
+):
+    """Every pixel in a 2D tiled grid belongs to a unique tile core."""
+    import numpy as np
+
+    model = samgeo3.SamGeo3.__new__(samgeo3.SamGeo3)
+    step = tile_size - overlap
+    n_tiles_x = max(1, (img_w - overlap + step - 1) // step)
+    n_tiles_y = max(1, (img_h - overlap + step - 1) // step)
+    output = np.zeros((img_h, img_w), dtype=np.uint16)
+
+    for tile_y in range(n_tiles_y):
+        for tile_x in range(n_tiles_x):
+            x_start, y_start = tile_x * step, tile_y * step
+            x_end = min(x_start + tile_size, img_w)
+            y_end = min(y_start + tile_size, img_h)
+            if x_end - x_start < tile_size and x_start > 0:
+                x_start = max(0, x_end - tile_size)
+            if y_end - y_start < tile_size and y_start > 0:
+                y_start = max(0, y_end - tile_size)
+
+            tile_id = tile_y * n_tiles_x + tile_x + 1
+            tile_mask = np.full(
+                (y_end - y_start, x_end - x_start), tile_id, dtype=np.uint16
+            )
+            model._merge_tile_mask(
+                output,
+                tile_mask,
+                x_start,
+                y_start,
+                x_end,
+                y_end,
+                overlap,
+                tile_x,
+                tile_y,
+                n_tiles_x,
+                n_tiles_y,
+            )
+
+    expected = np.zeros((img_h, img_w), dtype=np.uint16)
+    for tile_y in range(n_tiles_y):
+        y0 = 0 if tile_y == 0 else (tile_y - 1) * step + tile_size - overlap // 2
+        y1 = (
+            img_h
+            if tile_y == n_tiles_y - 1
+            else tile_y * step + tile_size - overlap // 2
+        )
+        for tile_x in range(n_tiles_x):
+            x0 = 0 if tile_x == 0 else (tile_x - 1) * step + tile_size - overlap // 2
+            x1 = (
+                img_w
+                if tile_x == n_tiles_x - 1
+                else tile_x * step + tile_size - overlap // 2
+            )
+            expected[y0:y1, x0:x1] = tile_y * n_tiles_x + tile_x + 1
+
+    np.testing.assert_array_equal(output, expected)
