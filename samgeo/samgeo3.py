@@ -1701,12 +1701,26 @@ class SamGeo3:
         tile_height = y_end - y_start
         tile_width = x_end - x_start
 
-        # Calculate the core region (non-overlapping part)
-        # The overlap should be split between adjacent tiles
-        left_overlap = overlap // 2 if tile_x > 0 else 0
+        # Calculate the core region (non-overlapping part).
+        # Shifted edge tiles can overlap more than `overlap` pixels, so align
+        # left/top core starts with the previous tile's core end.
         right_overlap = overlap // 2 if tile_x < n_tiles_x - 1 else 0
-        top_overlap = overlap // 2 if tile_y > 0 else 0
         bottom_overlap = overlap // 2 if tile_y < n_tiles_y - 1 else 0
+        if tile_x > 0:
+            prev_x_end = (tile_x - 1) * (tile_width - overlap) + tile_width
+            left_overlap = max(
+                0, min(tile_width - right_overlap, prev_x_end - overlap // 2 - x_start)
+            )
+        else:
+            left_overlap = 0
+        if tile_y > 0:
+            prev_y_end = (tile_y - 1) * (tile_height - overlap) + tile_height
+            top_overlap = max(
+                0,
+                min(tile_height - bottom_overlap, prev_y_end - overlap // 2 - y_start),
+            )
+        else:
+            top_overlap = 0
 
         # Core region in tile coordinates
         core_x_start = left_overlap
