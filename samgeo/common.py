@@ -4095,12 +4095,9 @@ def geotiff_to_jpg(
         # Transpose the array from (bands, height, width) to (height, width, bands)
         array = np.transpose(array, (1, 2, 0))
 
-        # Normalize the array to 8-bit (0-255) range for JPG
-        array = array.astype(np.float32)
-        array -= array.min()
-        array /= array.max()
-        array *= 255
-        array = array.astype(np.uint8)
+        # Normalize the array to 8-bit (0-255) range for JPG. NaN and infinite
+        # pixels become 0, as in prepare_image_for_sam.
+        array = _as_uint8(array.astype(np.float32))
 
         # Convert to a PIL Image and save as JPG
         image = Image.fromarray(array)

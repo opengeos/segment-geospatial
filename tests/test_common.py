@@ -172,6 +172,36 @@ class TestCommon(unittest.TestCase):
             np.testing.assert_array_equal(false_color[..., 1], data[2])
             np.testing.assert_array_equal(false_color[..., 2], data[0])
 
+    def test_geotiff_to_jpg_nan_pixels(self):
+        import cv2
+
+        band = np.tile(np.linspace(0.0, 0.4, 64, dtype=np.float32), (64, 1))
+        band[:16, :16] = np.nan  # nodata corner
+
+        with tempfile.TemporaryDirectory() as tmp:
+            src = os.path.join(tmp, "nan.tif")
+            out = os.path.join(tmp, "nan.jpg")
+            with rasterio.open(
+                src,
+                "w",
+                driver="GTiff",
+                width=64,
+                height=64,
+                count=3,
+                dtype="float32",
+                nodata=np.nan,
+                crs="EPSG:3857",
+                transform=from_origin(0, 64, 1, 1),
+            ) as dst:
+                dst.write(np.stack([band] * 3))
+
+            common.geotiff_to_jpg(src, out)
+            jpg = cv2.cvtColor(cv2.imread(out), cv2.COLOR_BGR2RGB)
+            expected = common.read_image_for_sam(src)
+
+        self.assertGreater(expected.max(), 250)
+        np.testing.assert_allclose(jpg, expected, atol=10)  # JPG is lossy
+
     def test_raster_to_vector_empty_mask(self):
         """An all-zero mask vectorizes to an empty layer, not a crash.
 
